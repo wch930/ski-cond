@@ -3,13 +3,15 @@ import type { Difficulty, LiftItem, ResortData, TrailItem, UnitSystem, Lang } fr
 export function normKey(str: string): string {
   if (!str) return '';
   const raw = str
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/&amp;/g, 'and')
     .replace(/&/g, 'and')
     .replace(/&#039;|['’`]/g, '');
   const stripped = raw
     .replace(
-      /\b(\d+\s*person|quad|triple|chairlift|chair|express|xpress|high speed|six pack|luxury|fixed grip|conveyor|carpet|gondola|platter|t-bar|lift|the|ii|i)\b/g,
+      /\b(\d+\s*person|quad|quadruple|sextuple|triple|chairlift|chair|express|xpress|high speed|six pack|luxury|fixed grip|conveyor|carpet|gondola|gondolas|telecabine|telecabines|telesiege|teleski|tapis|magique|platter|t-bar|lift|the|ii|i)\b/g,
       ' '
     )
     .replace(/[^a-z0-9]+/g, '');
@@ -74,9 +76,9 @@ export function difficultyLabel(diff: Difficulty, lang: Lang): string {
 
 export function liftTypeLabel(liftType: string, lang: Lang): string {
   const t = (liftType || '').toLowerCase();
-  if (t.includes('gondola')) return lang === 'zh' ? '箱式缆车 Gondola' : 'Gondola';
-  if (t.includes('carpet') || t.includes('conveyor')) return lang === 'zh' ? '魔毯 Magic Carpet' : 'Magic Carpet';
-  if (t.includes('platter') || t.includes('t-bar') || t.includes('drag') || t.includes('rope')) return lang === 'zh' ? '拖牵 Surface Lift' : 'Surface Lift';
+  if (t.includes('gondola') || t.includes('telecabine')) return lang === 'zh' ? '箱式缆车 Gondola' : 'Gondola';
+  if (t.includes('carpet') || t.includes('conveyor') || t.includes('tapis')) return lang === 'zh' ? '魔毯 Magic Carpet' : 'Magic Carpet';
+  if (t.includes('platter') || t.includes('t-bar') || t.includes('drag') || t.includes('rope') || t.includes('teleski')) return lang === 'zh' ? '拖牵 Surface Lift' : 'Surface Lift';
   return lang === 'zh' ? '吊椅缆车 Chairlift' : 'Chairlift';
 }
 
@@ -117,20 +119,26 @@ export function matchLiftStatus(
   const exact = resort.lifts.find((l) => l.normName && l.normName === key);
   if (exact) return exact;
 
-  // 2. Gondola match (e.g. Sunshine Gondola I & II <-> official "Gondola")
+  // 2. Single-gondola resort match (e.g. Sunshine Gondola I & II <-> official "Gondola")
   if (lType === 'gondola') {
-    const gondola = resort.lifts.find(
-      (l) => l.liftType === 'gondola' || /gondola/i.test(l.name)
+    const gondolas = resort.lifts.filter(
+      (l) => l.liftType === 'gondola' || /gondola|telecabine/i.test(l.name)
     );
-    if (gondola) return gondola;
+    if (gondolas.length === 1) return gondolas[0];
   }
 
-  // 3. Controlled prefix match for chairlifts (e.g. "Tee Pee Town" <-> "Teepee Town")
-  const compactKey = key.replace(/\s+/g, '');
-  return resort.lifts.find((l) => {
-    if (!l.normName || l.liftType === 'magic_carpet') return false;
-    return l.normName === compactKey;
-  });
+  // 3. Controlled match ignoring leading lift number (e.g. Bromont "4 (L'Express du Village)" <-> "L'Express du Village")
+  const noNumKey = key.replace(/^\d+[a-z]?/, '');
+  if (noNumKey.length >= 4) {
+    const numMatch = resort.lifts.find((l) => {
+      if (!l.normName || l.liftType === 'magic_carpet') return false;
+      const ln = l.normName.replace(/^\d+[a-z]?/, '');
+      return ln === noNumKey || (ln.length >= 5 && (ln.includes(noNumKey) || noNumKey.includes(ln)));
+    });
+    if (numMatch) return numMatch;
+  }
+
+  return undefined;
 }
 
 export function matchTrailStatus(

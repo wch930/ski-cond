@@ -149,9 +149,17 @@ export function ResortDetailView({ resort, unit, lang, onBack }: Props) {
                   ? lang === 'zh'
                     ? '返回多伦多周边雪场'
                     : 'Back to Toronto Resorts'
-                  : lang === 'zh'
-                    ? '返回班夫雪场总览'
-                    : 'Back to Banff Resorts'}
+                  : resort.regionId === 'quebec'
+                    ? lang === 'zh'
+                      ? '返回魁北克雪场总览'
+                      : 'Back to Quebec Resorts'
+                    : resort.regionId === 'bc'
+                      ? lang === 'zh'
+                        ? '返回 BC 雪场总览'
+                        : 'Back to BC Resorts'
+                      : lang === 'zh'
+                        ? '返回班夫雪场总览'
+                        : 'Back to Banff Resorts'}
               </span>
             </button>
             <a
@@ -642,7 +650,15 @@ export function ResortDetailView({ resort, unit, lang, onBack }: Props) {
                       : `Live slope cameras for ${resort.name} are hosted directly on the resort's official Live View portal.`}
                   </p>
                   <a
-                    href={resort.id === 'gleneden' ? 'https://gleneden.on.ca/live-view/' : resort.officialUrl}
+                    href={
+                      resort.id === 'gleneden'
+                        ? 'https://gleneden.on.ca/live-view/'
+                        : resort.id === 'tremblant'
+                          ? 'https://www.tremblant.ca/mountain-village/webcams'
+                          : resort.id === 'lemassif'
+                            ? 'https://www.lemassif.com/en/the-mountain/winter/snow-weather-webcams'
+                            : resort.officialUrl
+                    }
                     target="_blank"
                     rel="noreferrer"
                     className="icon-btn"

@@ -1,5 +1,26 @@
 import { LAKE_LOUISE_TRAIL_CATALOG } from './lakelouiseCatalog.ts';
-import { TORONTO_STATIC_CATALOGS } from './torontoCatalogs.ts';
+import {
+  buildStaticFallback,
+  decodeEntities,
+  fetchText,
+  normName,
+  stripTags,
+  type Difficulty,
+  type ParsedLift,
+  type ParsedTrail,
+} from './feedUtils.ts';
+import {
+  fetchBigWhiteLive,
+  fetchBromontLive,
+  fetchKickingHorseLive,
+  fetchLeMassifLive,
+  fetchMontSainteAnneLive,
+  fetchMtnPowderLive,
+  fetchRevelstokeLive,
+  fetchWhistlerLive,
+} from './quebecBcFeeds.ts';
+
+export { normName };
 
 export const ALLOWED_WEBCAM_HOSTS = new Set([
   'cameras.skibanff.com',
@@ -11,6 +32,13 @@ export const ALLOWED_WEBCAM_HOSTS = new Set([
   'i.ytimg.com',
   'gleneden.on.ca',
   'www.gleneden.on.ca',
+  'secure.skircr.com',
+  'api.skaping.com',
+  'cache.snow.com',
+  'revelstokemountainresort.com',
+  'www.revelstokemountainresort.com',
+  'bigwhite.com',
+  'www.bigwhite.com',
 ]);
 
 const MEMORY_TTL_MS = 5 * 60 * 1000;
@@ -18,71 +46,11 @@ let memCachedPayload: Record<string, unknown> | null = null;
 let memCachedAt = 0;
 let inflightPromise: Promise<Record<string, unknown>> | null = null;
 
-export function normName(str: string): string {
-  if (!str) return '';
-  const raw = String(str)
-    .toLowerCase()
-    .replace(/&amp;/g, 'and')
-    .replace(/&/g, 'and')
-    .replace(/&#039;|['’`]/g, '');
-  const stripped = raw
-    .replace(
-      /\b(\d+\s*person|quad|triple|chairlift|chair|express|xpress|high speed|six pack|luxury|fixed grip|conveyor|carpet|gondola|platter|t-bar|lift|the|ii|i)\b/g,
-      ' '
-    )
-    .replace(/[^a-z0-9]+/g, '');
-  if (stripped.length >= 2) return stripped;
-  return raw.replace(/\b(the|ii|i)\b/g, ' ').replace(/[^a-z0-9]+/g, '');
-}
-
-function decodeEntities(str: string): string {
-  return str
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
-    .replace(/&amp;/g, '&')
-    .replace(/&#039;|&apos;|&#8217;/g, "'")
-    .replace(/&#8220;|&#8221;|&quot;/g, '"')
-    .replace(/&#xB0;|&deg;|&#176;/gi, '°')
-    .replace(/&#8211;|&ndash;/g, '–')
-    .replace(/&#8212;|&mdash;/g, '—')
-    .replace(/&#8722;|&minus;/g, '−')
-    .replace(/&nbsp;|&#160;/g, ' ');
-}
-
-function stripTags(html: string): string {
-  return decodeEntities(
-    html
-      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-      .replace(/<[^>]+>/g, ' ')
-  )
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 function xmlVal(xml: string, tag: string): string {
   const re = new RegExp(`<${tag}>([\\s\\S]*?)<\\/${tag}>`, 'i');
   const m = xml.match(re);
   if (!m) return '';
   return decodeEntities(m[1]).trim();
-}
-
-async function fetchText(url: string, timeoutMs = 8000): Promise<string> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      signal: ctrl.signal,
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (compatible; PowderlineSkiConditions/1.0; +https://github.com/wch930/ski-cond)',
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      },
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-    return await res.text();
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 interface ResortBlockSummary {
@@ -134,25 +102,6 @@ async function fetchSkiBig3Summary() {
   };
 }
 
-type Difficulty = 'green' | 'blue' | 'black' | 'double-black';
-
-interface ParsedLift {
-  name: string;
-  normName: string;
-  status: 'open' | 'closed';
-  hours: string;
-  liftType: string;
-  zone: string;
-}
-
-interface ParsedTrail {
-  name: string;
-  normName: string;
-  difficulty: Difficulty;
-  groomed: boolean;
-  status: 'open' | 'closed';
-  zone: string;
-}
 
 async function fetchSunshineLive(sbSummary: ResortBlockSummary | null | undefined) {
   const [xmlRes, ltRes] = await Promise.allSettled([
@@ -601,185 +550,27 @@ async function fetchLakeLouiseLive(sbSummary: ResortBlockSummary | null | undefi
   return data;
 }
 
-function buildStaticFallback(resortId: string, zoneName: string) {
-  const cat = TORONTO_STATIC_CATALOGS[resortId];
-  if (!cat) return { lifts: [] as ParsedLift[], trails: [] as ParsedTrail[] };
-  return {
-    lifts: cat.lifts.map((l) => ({
-      name: l.name,
-      normName: l.normName,
-      status: 'closed' as const,
-      hours: '9:00am - 9:00pm',
-      liftType: l.liftType,
-      zone: zoneName,
-    })),
-    trails: cat.trails.map((t) => ({
-      name: t.name,
-      normName: t.normName,
-      difficulty: t.difficulty,
-      groomed: false,
-      status: 'closed' as const,
-      zone: zoneName,
-    })),
-  };
-}
-
-function parseNumOrZero(val: unknown): number {
-  if (typeof val === 'number' && Number.isFinite(val)) return val;
-  if (typeof val === 'string') {
-    const m = val.match(/-?\d+(\.\d+)?/);
-    if (m) return parseFloat(m[0]);
-  }
-  return 0;
-}
-
 /**
  * 1. Blue Mountain Resort (Collingwood, ON) — Official Alterra mtnpowder JSON feed
  */
-async function fetchBlueMountainLive() {
-  const fallback = buildStaticFallback('bluemountain', 'Blue Mountain');
-  const data = {
-    overnightCm: 0,
-    snow24hCm: 0,
-    snow48hCm: 0,
-    snow7dCm: 0,
-    baseCm: 0,
-    upperBaseCm: 0,
-    seasonCm: 0,
-    runsOpen: 0,
+function fetchBlueMountainLive() {
+  return fetchMtnPowderLive(3, 'bluemountain', 'Blue Mountain', {
     runsTotal: 43,
-    groomedCount: 0,
-    liftsOpen: 0,
     liftsTotal: 11,
-    tempCurrentC: null as number | null,
-    tempHighC: null as number | null,
     weatherSummary: 'Escarpment Conditions',
-    notes: '',
-    lastUpdated: new Date().toISOString(),
-    dailyRunReportPdf: null as string | null,
-    dailyGroomingPdf: null as string | null,
-    lifts: fallback.lifts,
-    trails: fallback.trails,
-  };
+    closedNote:
+      'Winter snowmaking & grooming preparations underway on the Niagara Escarpment; check 7-day forecast for upcoming snowmaking windows.',
+  });
+}
 
-  try {
-    const raw = await fetchText('https://mtnpowder.com/feed?resortId=3', 8000);
-    const feed = JSON.parse(raw);
-    const sr = feed?.SnowReport || {};
-    const baseArea = sr.BaseArea || {};
-    const summitArea = sr.SummitArea || baseArea;
-
-    if (feed?.LastUpdate) {
-      data.lastUpdated = String(feed.LastUpdate).replace(/T/, ' ').slice(0, 16) + ' ET';
-    }
-
-    data.overnightCm = parseNumOrZero(summitArea.SinceLiftsClosedCm ?? baseArea.SinceLiftsClosedCm);
-    data.snow24hCm = parseNumOrZero(summitArea.Last24HoursCm ?? baseArea.Last24HoursCm);
-    data.snow48hCm = parseNumOrZero(summitArea.Last48HoursCm ?? baseArea.Last48HoursCm);
-    data.snow7dCm = parseNumOrZero(summitArea.Last7DaysCm ?? baseArea.Last7DaysCm);
-    data.baseCm = parseNumOrZero(baseArea.BaseCm ?? sr.SnowBaseRangeCM);
-    data.upperBaseCm = Math.max(data.baseCm, parseNumOrZero(summitArea.BaseCm));
-    data.seasonCm = parseNumOrZero(sr.SeasonTotalCm);
-
-    if (typeof sr.TotalOpenTrails === 'number') data.runsOpen = sr.TotalOpenTrails;
-    if (typeof sr.TotalTrails === 'number' && sr.TotalTrails > 0) data.runsTotal = sr.TotalTrails;
-    if (typeof sr.GroomedTrails === 'number') data.groomedCount = sr.GroomedTrails;
-    if (typeof sr.TotalOpenLifts === 'number') data.liftsOpen = sr.TotalOpenLifts;
-    if (typeof sr.TotalLifts === 'number' && sr.TotalLifts > 0) data.liftsTotal = sr.TotalLifts;
-
-    const ccBase = feed?.CurrentConditions?.Base || {};
-    const ccSummit = feed?.CurrentConditions?.Summit || {};
-    const tStr = ccSummit.TemperatureC !== '--' ? ccSummit.TemperatureC : ccBase.TemperatureC;
-    if (tStr && tStr !== '--' && !Number.isNaN(parseFloat(tStr))) {
-      data.tempCurrentC = parseFloat(tStr);
-    }
-    const thStr = ccBase.TemperatureHighC;
-    if (thStr && thStr !== '--' && !Number.isNaN(parseFloat(thStr))) {
-      data.tempHighC = parseFloat(thStr);
-    }
-    if (ccBase.Skies && ccBase.Skies !== '--') {
-      data.weatherSummary = String(ccBase.Skies);
-    }
-
-    const reportTxt = [sr.Alert, sr.Report, sr.News]
-      .filter((s) => typeof s === 'string' && s.trim() && s.trim() !== '--')
-      .map((s) => stripTags(s))
-      .join(' ');
-    if (reportTxt) {
-      data.notes = reportTxt.slice(0, 280);
-    } else if (data.runsOpen === 0) {
-      data.notes =
-        'Winter snowmaking & grooming preparations underway on the Niagara Escarpment; check 7-day forecast for upcoming snowmaking windows.';
-    }
-
-    const lifts: ParsedLift[] = [];
-    const trails: ParsedTrail[] = [];
-    for (const area of feed?.MountainAreas || []) {
-      const zone = area?.Name || 'Blue Mountain';
-      for (const l of area?.Lifts || []) {
-        const lName = String(l?.Name || '').trim();
-        if (!lName) continue;
-        const stEn = String(l?.StatusEnglish || l?.Status || '').toLowerCase();
-        const isOpen = stEn === 'open' || (stEn.includes('open') && !stEn.includes('closed'));
-        const icon = String(l?.LiftIcon || l?.LiftType || '').toLowerCase();
-        let liftType = 'chair_lift';
-        if (icon.includes('carpet') || icon.includes('conveyor') || /ripper|explorer|rider|undergrad/i.test(lName)) {
-          liftType = 'magic_carpet';
-        } else if (icon.includes('gondola')) {
-          liftType = 'gondola';
-        }
-        lifts.push({
-          name: lName,
-          normName: normName(lName),
-          status: isOpen ? 'open' : 'closed',
-          hours: l?.NightHours && l.NightHours !== '--' ? '9:00am - 9:00pm' : '9:00am - 4:30pm',
-          liftType,
-          zone,
-        });
-      }
-
-      for (const t of area?.Trails || []) {
-        const rawDiff = String(t?.Difficulty || '');
-        if (rawDiff === 'Snowshoe' || rawDiff === 'Hiking' || t?.Nordic === 'Yes') continue;
-        const tName = String(t?.Name || '').trim();
-        if (!tName) continue;
-
-        let difficulty: Difficulty = 'blue';
-        const icon = String(t?.TrailIcon || '');
-        if (rawDiff === 'Easy' || icon === 'GreenCircle') difficulty = 'green';
-        else if (rawDiff === 'Intermediate' || icon === 'BlueSquare' || icon === 'Park') difficulty = 'blue';
-        else if (rawDiff === 'Extreme Terrain' || icon === 'ExtremeTerrain' || /double/i.test(icon)) {
-          difficulty = 'double-black';
-        } else if (rawDiff.includes('Difficult') || icon === 'BlackDiamond') {
-          difficulty = 'black';
-        }
-
-        const stEn = String(t?.StatusEnglish || t?.Status || '').toLowerCase();
-        const isOpen = stEn === 'open' || (stEn.includes('open') && !stEn.includes('closed'));
-        const groomed = t?.Grooming === 'Yes';
-
-        trails.push({
-          name: tName,
-          normName: normName(tName),
-          difficulty,
-          groomed,
-          status: isOpen ? 'open' : 'closed',
-          zone,
-        });
-      }
-    }
-
-    if (lifts.length > 0) data.lifts = lifts;
-    if (trails.length > 0) {
-      data.trails = trails;
-      const openCnt = trails.filter((t) => t.status === 'open').length;
-      if (openCnt > data.runsOpen) data.runsOpen = openCnt;
-    }
-  } catch {
-    // Keep static catalog fallback
-  }
-
-  return data;
+function fetchTremblantLive() {
+  return fetchMtnPowderLive(4, 'tremblant', 'Mont-Tremblant', {
+    runsTotal: 102,
+    liftsTotal: 14,
+    weatherSummary: 'Laurentian Conditions',
+    closedNote:
+      'Eastern North America’s premier alpine village in the Laurentians — 102 trails across 4 mountain faces.',
+  });
 }
 
 /**
@@ -1228,18 +1019,18 @@ function parseMeteoEntry(j: any, summitElevationM: number, baseElevationM: numbe
 }
 
 /**
- * Single batched HTTP subrequest to Open-Meteo for all 7 resorts across Banff & Greater Toronto!
+ * Single batched HTTP subrequest to Open-Meteo for all 15 resorts across Banff, Greater Toronto, Quebec & BC!
  */
 async function fetchBatchedAlpineWeather() {
   const url =
     'https://api.open-meteo.com/v1/forecast?' +
-    'latitude=51.079,51.444,51.203,44.502,44.625,44.548,43.504&' +
-    'longitude=-115.782,-116.162,-115.601,-80.316,-79.668,-79.674,-79.943&' +
-    'elevation=2400,2450,2050,450,395,405,305&' +
+    'latitude=51.079,51.444,51.203,44.502,44.625,44.548,43.504,46.213,47.075,47.279,45.291,50.086,50.958,51.298,49.722&' +
+    'longitude=-115.782,-116.162,-115.601,-80.316,-79.668,-79.674,-79.943,-74.560,-70.905,-70.596,-72.652,-122.948,-118.140,-117.050,-118.932&' +
+    'elevation=2400,2450,2050,450,395,405,305,875,800,806,553,1850,1950,2250,2100&' +
     'current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,wind_gusts_10m&' +
     'daily=weather_code,temperature_2m_max,temperature_2m_min,snowfall_sum,wind_speed_10m_max&' +
     'timezone=auto&forecast_days=7';
-  const txt = await fetchText(url, 7000);
+  const txt = await fetchText(url, 8000);
   const arr = JSON.parse(txt);
   const list = Array.isArray(arr) ? arr : [arr];
   return {
@@ -1250,6 +1041,14 @@ async function fetchBatchedAlpineWeather() {
     mslm: parseMeteoEntry(list[4], 395, 227),
     horseshoe: parseMeteoEntry(list[5], 405, 311),
     gleneden: parseMeteoEntry(list[6], 305, 232),
+    tremblant: parseMeteoEntry(list[7], 875, 230),
+    msa: parseMeteoEntry(list[8], 800, 175),
+    lemassif: parseMeteoEntry(list[9], 806, 36),
+    bromont: parseMeteoEntry(list[10], 553, 185),
+    whistler: parseMeteoEntry(list[11], 2182, 653),
+    revelstoke: parseMeteoEntry(list[12], 2225, 512),
+    kickinghorse: parseMeteoEntry(list[13], 2450, 1190),
+    bigwhite: parseMeteoEntry(list[14], 2319, 1508),
   };
 }
 
@@ -1480,6 +1279,222 @@ const RESORT_META = [
     geojsonUrl: '/geojson/gleneden.geojson',
     webcams: [],
   },
+  // ==================== Quebec & Mont-Tremblant ====================
+  {
+    id: 'tremblant',
+    regionId: 'quebec',
+    name: 'Mont-Tremblant',
+    nameZh: '翠湖山庄滑雪度假村',
+    shortName: 'Mont-Tremblant',
+    tagline: '北美东部第一度假雪场 · 欧式童话山村与南北四面 102 条雪道',
+    taglineEn: 'Eastern North America’s #1 Ski Village · 102 Trails across Four Faces in the Laurentians',
+    coordinates: [-74.560, 46.213],
+    mapViewport: { center: [-74.564, 46.215], zoom: 13.5, pitch: 46, bearing: 35 },
+    elevationBaseM: 230,
+    elevationSummitM: 875,
+    verticalDropM: 645,
+    skiableAcres: 755,
+    distanceFromBanffKm: 132,
+    driveMinutesFromBanff: 100,
+    hubName: 'Montréal',
+    hubNameZh: '蒙特利尔',
+    distanceFromHubKm: 132,
+    driveMinutesFromHub: 100,
+    officialUrl: 'https://www.tremblant.ca/mountain-village/mountain-report',
+    geojsonUrl: '/geojson/tremblant.geojson',
+    webcams: [],
+  },
+  {
+    id: 'msa',
+    regionId: 'quebec',
+    name: 'Mont-Sainte-Anne',
+    nameZh: '圣安妮山滑雪场',
+    shortName: 'Mont-Sainte-Anne',
+    tagline: '俯瞰圣劳伦斯河的魁北克传奇雪山 · 625m 垂直落差与加拿大最长夜滑道',
+    taglineEn: 'Iconic St. Lawrence Views near Québec City · 625m Vertical & Night Skiing',
+    coordinates: [-70.905, 47.075],
+    mapViewport: { center: [-70.903, 47.082], zoom: 13.7, pitch: 46, bearing: -15 },
+    elevationBaseM: 175,
+    elevationSummitM: 800,
+    verticalDropM: 625,
+    skiableAcres: 547,
+    distanceFromBanffKm: 42,
+    driveMinutesFromBanff: 38,
+    hubName: 'Québec City',
+    hubNameZh: '魁北克城',
+    distanceFromHubKm: 42,
+    driveMinutesFromHub: 38,
+    officialUrl: 'https://mont-sainte-anne.com/en/alpine-skiing-snow-conditions/',
+    geojsonUrl: '/geojson/msa.geojson',
+    webcams: [
+      { id: 'msa-1', title: 'South Base 南坡大本营', url: 'https://secure.skircr.com/cams/msacam1/image.jpg' },
+      { id: 'msa-2', title: 'Summit 圣安妮山顶视角', url: 'https://secure.skircr.com/cams/msacam2/image.jpg' },
+      { id: 'msa-3', title: 'North Side 北坡雪道视角', url: 'https://secure.skircr.com/cams/msacam3/image.jpg' },
+    ],
+  },
+  {
+    id: 'lemassif',
+    regionId: 'quebec',
+    name: 'Le Massif de Charlevoix',
+    nameZh: '夏洛瓦大雪山',
+    shortName: 'Le Massif',
+    tagline: '落基山以东最大 770m 垂直落差 · 直冲圣劳伦斯河海天一色绝美雪道',
+    taglineEn: 'Highest Vertical East of the Rockies (770 m) · Ski Straight Toward the St. Lawrence River',
+    coordinates: [-70.596, 47.279],
+    mapViewport: { center: [-70.594, 47.283], zoom: 13.7, pitch: 46, bearing: 115 },
+    elevationBaseM: 36,
+    elevationSummitM: 806,
+    verticalDropM: 770,
+    skiableAcres: 406,
+    distanceFromBanffKm: 78,
+    driveMinutesFromBanff: 65,
+    hubName: 'Québec City',
+    hubNameZh: '魁北克城',
+    distanceFromHubKm: 78,
+    driveMinutesFromHub: 65,
+    officialUrl: 'https://www.lemassif.com/en/the-mountain/winter/lifts-trails-grooming',
+    geojsonUrl: '/geojson/lemassif.geojson',
+    webcams: [],
+  },
+  {
+    id: 'bromont',
+    regionId: 'quebec',
+    name: "Bromont, montagne d'expériences",
+    nameZh: '布罗蒙特滑雪场',
+    shortName: 'Bromont',
+    tagline: '距蒙特利尔不到 1 小时 · 北美最大夜滑雪场横跨七大山坡',
+    taglineEn: 'North America’s Largest Lit Night-Skiing Terrain across 7 Mountainsides · <1h from Montréal',
+    coordinates: [-72.652, 45.291],
+    mapViewport: { center: [-72.652, 45.291], zoom: 13.8, pitch: 46, bearing: -35 },
+    elevationBaseM: 185,
+    elevationSummitM: 553,
+    verticalDropM: 368,
+    skiableAcres: 450,
+    distanceFromBanffKm: 82,
+    driveMinutesFromBanff: 55,
+    hubName: 'Montréal',
+    hubNameZh: '蒙特利尔',
+    distanceFromHubKm: 82,
+    driveMinutesFromHub: 55,
+    officialUrl: 'https://www.bromontmontagne.com/en/detailed-conditions/',
+    geojsonUrl: '/geojson/bromont.geojson',
+    webcams: [
+      { id: 'br-1', title: 'Versant du Village 村庄山坡', url: 'https://api.skaping.com/media/getLatest?format=jpg&api_key=rD22k-kH6kQ-G3R9H-1xlRX&quality=large' },
+      { id: 'br-2', title: 'Sommet 山顶实时视野', url: 'https://api.skaping.com/media/getLatest?format=jpg&api_key=KIUVD-q4bOQ-CDDan-zsMzo&quality=large' },
+      { id: 'br-3', title: 'Versant des Épinettes / 缆车站', url: 'https://api.skaping.com/media/getLatest?format=jpg&api_key=m9Kxm-A5j4C-sUAOG-2fgCN&quality=large' },
+    ],
+  },
+  // ==================== BC: Whistler & Powder Highway ====================
+  {
+    id: 'whistler',
+    regionId: 'bc',
+    name: 'Whistler Blackcomb',
+    nameZh: '惠斯勒黑梳山滑雪场',
+    shortName: 'Whistler Blackcomb',
+    tagline: '北美第一巨无霸双峰雪场 · 8,171 英亩地形与 Peak 2 Peak 横渡缆车',
+    taglineEn: 'North America’s Largest Ski Resort · 8,171 Acres across Twin Peaks & PEAK 2 PEAK Gondola',
+    coordinates: [-122.948, 50.086],
+    mapViewport: { center: [-122.940, 50.095], zoom: 12.6, pitch: 48, bearing: -40 },
+    elevationBaseM: 653,
+    elevationSummitM: 2182,
+    verticalDropM: 1530,
+    skiableAcres: 8171,
+    distanceFromBanffKm: 121,
+    driveMinutesFromBanff: 105,
+    hubName: 'Vancouver',
+    hubNameZh: '温哥华',
+    distanceFromHubKm: 121,
+    driveMinutesFromHub: 105,
+    officialUrl: 'https://www.whistlerblackcomb.com/the-mountain/mountain-conditions/terrain-and-lift-status.aspx',
+    geojsonUrl: '/geojson/whistler.geojson',
+    webcams: [
+      { id: 'wb-creek', title: 'Creekside Base 溪畔缆车站实况', url: 'https://cache.snow.com/Mtncams/creek.jpg' },
+    ],
+  },
+  {
+    id: 'revelstoke',
+    regionId: 'bc',
+    name: 'Revelstoke Mountain Resort',
+    nameZh: '雷夫尔斯托克滑雪场',
+    shortName: 'Revelstoke',
+    tagline: '北美最大 1,713m 缆车垂直落差 · BC 粉雪公路核心超深天然粉雪圣地',
+    taglineEn: 'North America’s Greatest Vertical (1,713 m) · Legendary Deep Interior Powder Highway Hub',
+    coordinates: [-118.140, 50.958],
+    mapViewport: { center: [-118.128, 50.964], zoom: 13.4, pitch: 48, bearing: 65 },
+    elevationBaseM: 512,
+    elevationSummitM: 2225,
+    verticalDropM: 1713,
+    skiableAcres: 3121,
+    distanceFromBanffKm: 195,
+    driveMinutesFromBanff: 145,
+    hubName: 'Kelowna',
+    hubNameZh: '基洛纳机场',
+    distanceFromHubKm: 195,
+    driveMinutesFromHub: 145,
+    officialUrl: 'https://www.revelstokemountainresort.com/mountain/conditions/snow-report/',
+    geojsonUrl: '/geojson/revelstoke.geojson',
+    webcams: [
+      { id: 'rev-gnorm', title: 'Gnorm 雪尺实时监控（每日3pm清零）', url: 'https://www.revelstokemountainresort.com/uploads/gnorm/gnorm.jpg' },
+    ],
+  },
+  {
+    id: 'kickinghorse',
+    regionId: 'bc',
+    name: 'Kicking Horse Mountain Resort',
+    nameZh: '踢马山滑雪场',
+    shortName: 'Kicking Horse',
+    tagline: '香槟粉雪之都（Golden）· 4 大高山碗区与硬核大神必打卡陡坡',
+    taglineEn: 'Champagne Powder Capital of Canada · 4 High-Alpine Bowls & Steep Chutes near Golden',
+    coordinates: [-117.050, 51.298],
+    mapViewport: { center: [-117.068, 51.296], zoom: 13.6, pitch: 48, bearing: -105 },
+    elevationBaseM: 1190,
+    elevationSummitM: 2450,
+    verticalDropM: 1260,
+    skiableAcres: 3486,
+    distanceFromBanffKm: 14,
+    driveMinutesFromBanff: 16,
+    hubName: 'Golden',
+    hubNameZh: '戈尔登镇',
+    distanceFromHubKm: 14,
+    driveMinutesFromHub: 16,
+    officialUrl: 'https://kickinghorseresort.com/conditions/snow-report/',
+    geojsonUrl: '/geojson/kickinghorse.geojson',
+    webcams: [
+      { id: 'kh-eagle', title: 'Eagle’s Eye 山顶视角 (2,347m)', url: 'https://secure.skircr.com/cams/khcam3/eagleeyecam.jpg' },
+      { id: 'kh-term', title: 'Terminator Ridge 终结者山脊', url: 'https://secure.skircr.com/cams/khcam6/terminator.jpg' },
+      { id: 'kh-stair', title: 'Stairway to Heaven 天堂阶梯', url: 'https://secure.skircr.com/cams/khcam5/stairway.jpg' },
+      { id: 'kh-base', title: 'Golden Eagle Gondola 大本营', url: 'https://secure.skircr.com/cams/khcam2/basecam.jpg' },
+    ],
+  },
+  {
+    id: 'bigwhite',
+    regionId: 'bc',
+    name: 'Big White Ski Resort',
+    nameZh: '大白山滑雪度假村',
+    shortName: 'Big White',
+    tagline: '欧垦娜根干爽香槟粉雪 · 加拿大最大全滑进滑出雪村与树怪奇观',
+    taglineEn: 'Canada’s Largest Ski-In / Ski-Out Village · Dry Okanagan Powder & Famous Snow Ghosts',
+    coordinates: [-118.932, 49.722],
+    mapViewport: { center: [-118.935, 49.725], zoom: 13.4, pitch: 46, bearing: 20 },
+    elevationBaseM: 1508,
+    elevationSummitM: 2319,
+    verticalDropM: 777,
+    skiableAcres: 2765,
+    distanceFromBanffKm: 56,
+    driveMinutesFromBanff: 55,
+    hubName: 'Kelowna',
+    hubNameZh: '基洛纳',
+    distanceFromHubKm: 56,
+    driveMinutesFromHub: 55,
+    officialUrl: 'https://www.bigwhite.com/mountain-conditions/daily-snow-report',
+    geojsonUrl: '/geojson/bigwhite.geojson',
+    webcams: [
+      { id: 'bw-village', title: 'Village Centre 大白山雪村中心', url: 'https://www.bigwhite.com/sites/default/files/village_355.jpg' },
+      { id: 'bw-bullet', title: 'Bullet Express 子弹高速缆车', url: 'https://www.bigwhite.com/sites/default/files/bullet_339.jpg' },
+      { id: 'bw-pow', title: 'PowPow 粉雪尺监控', url: 'https://www.bigwhite.com/sites/default/files/powpow_352.jpg' },
+      { id: 'bw-ghost', title: 'Snow Ghost 山顶雪怪视角', url: 'https://www.bigwhite.com/sites/default/files/snowghost_354.jpg' },
+    ],
+  },
 ] as const;
 
 export async function buildLivePayload() {
@@ -1493,6 +1508,14 @@ export async function buildLivePayload() {
     mslmCond,
     horseshoeCond,
     glenedenCond,
+    tremblantCond,
+    msaCond,
+    leMassifCond,
+    bromontCond,
+    whistlerCond,
+    revelstokeCond,
+    kickingHorseCond,
+    bigWhiteCond,
     meteo,
   ] = await Promise.all([
     fetchSunshineLive(sbSummary?.sunshine),
@@ -1502,6 +1525,14 @@ export async function buildLivePayload() {
     fetchMslmLive(),
     fetchHorseshoeLive(),
     fetchGlenEdenLive(),
+    fetchTremblantLive(),
+    fetchMontSainteAnneLive(),
+    fetchLeMassifLive(),
+    fetchBromontLive(),
+    fetchWhistlerLive(),
+    fetchRevelstokeLive(),
+    fetchKickingHorseLive(),
+    fetchBigWhiteLive(),
     fetchBatchedAlpineWeather().catch(() => ({
       sunshine: null,
       lakelouise: null,
@@ -1510,6 +1541,14 @@ export async function buildLivePayload() {
       mslm: null,
       horseshoe: null,
       gleneden: null,
+      tremblant: null,
+      msa: null,
+      lemassif: null,
+      bromont: null,
+      whistler: null,
+      revelstoke: null,
+      kickinghorse: null,
+      bigwhite: null,
     })),
   ]);
 
@@ -1521,6 +1560,14 @@ export async function buildLivePayload() {
     mslm: { cond: mslmCond, weather: meteo.mslm },
     horseshoe: { cond: horseshoeCond, weather: meteo.horseshoe },
     gleneden: { cond: glenedenCond, weather: meteo.gleneden },
+    tremblant: { cond: tremblantCond, weather: meteo.tremblant },
+    msa: { cond: msaCond, weather: meteo.msa },
+    lemassif: { cond: leMassifCond, weather: meteo.lemassif },
+    bromont: { cond: bromontCond, weather: meteo.bromont },
+    whistler: { cond: whistlerCond, weather: meteo.whistler },
+    revelstoke: { cond: revelstokeCond, weather: meteo.revelstoke },
+    kickinghorse: { cond: kickingHorseCond, weather: meteo.kickinghorse },
+    bigwhite: { cond: bigWhiteCond, weather: meteo.bigwhite },
   };
 
   const resorts = RESORT_META.map((meta) => {
@@ -1593,8 +1640,8 @@ export async function buildLivePayload() {
         id: 'toronto',
         name: 'Greater Toronto · Southern Ontario',
         nameZh: '多伦多周边 · 安省雪场',
-        shortName: 'Toronto Area',
-        shortNameZh: '多伦多周边',
+        shortName: 'Toronto',
+        shortNameZh: '多伦多',
         province: 'Ontario, Canada',
         active: true,
         center: [-79.88, 44.12],
@@ -1603,18 +1650,30 @@ export async function buildLivePayload() {
         hubCoordinates: [-79.3832, 43.6532],
       },
       {
-        id: 'quebec-laurentians',
+        id: 'quebec',
         name: 'Mont-Tremblant & Quebec',
-        nameZh: '翠湖山庄 & 魁北克 (即将接入)',
+        nameZh: '翠湖山庄 & 魁北克',
+        shortName: 'Quebec',
+        shortNameZh: '魁北克',
         province: 'Quebec, Canada',
-        active: false,
+        active: true,
+        center: [-72.55, 46.30],
+        zoom: 6.5,
+        hubLabel: '📍 Montréal 蒙特利尔',
+        hubCoordinates: [-73.5673, 45.5017],
       },
       {
-        id: 'powder-highway',
-        name: 'BC Powder Highway',
-        nameZh: 'BC 粉雪公路 · Whistler / Revy (即将接入)',
+        id: 'bc',
+        name: 'BC · Whistler & Powder Highway',
+        nameZh: 'BC 省 · 惠斯勒 & 粉雪公路',
+        shortName: 'BC',
+        shortNameZh: 'BC 粉雪',
         province: 'British Columbia, Canada',
-        active: false,
+        active: true,
+        center: [-119.95, 50.35],
+        zoom: 5.9,
+        hubLabel: '📍 Vancouver 温哥华',
+        hubCoordinates: [-123.1207, 49.2827],
       },
     ],
     resorts,

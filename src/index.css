@@ -171,6 +171,7 @@ button {
   border: none;
   padding: 4px 6px;
   border-radius: var(--radius-sm);
+  flex-shrink: 0;
   transition: opacity 0.16s ease;
 }
 
@@ -198,20 +199,22 @@ button {
 
 .brand-title {
   font-weight: 800;
-  font-size: 0.96rem;
+  font-size: 0.94rem;
   letter-spacing: -0.02em;
+  white-space: nowrap;
 }
 
 .brand-sub {
-  font-size: 0.72rem;
+  font-size: 0.71rem;
   color: var(--ink-muted);
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .nav-center {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
@@ -224,15 +227,16 @@ button {
 .resort-tab-pill {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 12px;
+  gap: 5px;
+  padding: 5px 10px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-hairline);
   background: var(--bg-surface);
-  font-size: 0.82rem;
+  font-size: 0.78rem;
   font-weight: 600;
   color: var(--ink-secondary);
   white-space: nowrap;
+  flex-shrink: 0;
   transition: all 0.15s ease;
 }
 
@@ -250,7 +254,7 @@ button {
 
 .resort-tab-pill__metric {
   font-family: var(--font-mono);
-  font-size: 0.73rem;
+  font-size: 0.71rem;
   opacity: 0.82;
 }
 

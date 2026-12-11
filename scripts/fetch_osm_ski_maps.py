@@ -10,6 +10,8 @@ import json
 import math
 import os
 import re
+import sys
+import unicodedata
 import urllib.request
 
 RESORTS = {
@@ -43,6 +45,43 @@ RESORTS = {
     "gleneden": {
         "name": "Glen Eden",
         "bbox": (-79.9480, 43.4960, -79.9280, 43.5120),
+    },
+    # Quebec & Laurentians
+    "tremblant": {
+        "name": "Mont-Tremblant",
+        "bbox": (-74.6020, 46.1980, -74.5380, 46.2380),
+        "tiles": (2, 2),
+    },
+    "msa": {
+        "name": "Mont-Sainte-Anne",
+        "bbox": (-70.9300, 47.0620, -70.8750, 47.1050),
+    },
+    "lemassif": {
+        "name": "Le Massif de Charlevoix",
+        "bbox": (-70.6250, 47.2620, -70.5650, 47.3050),
+    },
+    "bromont": {
+        "name": "Bromont, montagne d'expériences",
+        "bbox": (-72.6800, 45.2720, -72.6250, 45.3100),
+    },
+    # BC: Whistler & Powder Highway
+    "whistler": {
+        "name": "Whistler Blackcomb",
+        "bbox": (-123.0150, 50.0550, -122.8700, 50.1320),
+        "tiles": (3, 3),
+        "densify_step_m": 45.0,
+    },
+    "revelstoke": {
+        "name": "Revelstoke Mountain Resort",
+        "bbox": (-118.1750, 50.9450, -118.0800, 50.9900),
+    },
+    "kickinghorse": {
+        "name": "Kicking Horse Mountain Resort",
+        "bbox": (-117.1050, 51.2750, -117.0250, 51.3200),
+    },
+    "bigwhite": {
+        "name": "Big White Ski Resort",
+        "bbox": (-118.9850, 49.6980, -118.8950, 49.7520),
     },
 }
 
@@ -106,12 +145,16 @@ def densify_coords(coords, max_step_m=25.0):
     return out
 
 
+def strip_accents(s):
+    return "".join(c for c in unicodedata.normalize("NFD", s) if unicodedata.category(c) != "Mn")
+
+
 def norm_name(s):
     if not s:
         return ""
-    raw = s.lower().replace("&amp;", "and").replace("&", "and").replace("&#039;", "").replace("'", "")
+    raw = strip_accents(s).lower().replace("&amp;", "and").replace("&", "and").replace("&#039;", "").replace("'", "").replace("’", "")
     stripped = re.sub(
-        r"\b(\d+\s*person|quad|triple|chairlift|chair|express|xpress|high speed|six pack|luxury|fixed grip|conveyor|carpet|gondola|platter|t-bar|lift|the|ii|i)\b",
+        r"\b(\d+\s*person|quad|quadruple|sextuple|triple|chairlift|chair|express|xpress|high speed|six pack|luxury|fixed grip|conveyor|carpet|gondola|gondolas|telecabine|telecabines|telesiege|teleski|tapis|magique|platter|t-bar|lift|the|ii|i)\b",
         " ",
         raw,
     )
@@ -131,32 +174,45 @@ def map_difficulty(raw, name=""):
         return "black"
     if r in ("expert", "freeride", "extreme"):
         return "double-black"
-    nl = (name or "").lower()
-    if any(k in nl for k in ("chute", "couloir", "delirium", "wild west", "cliff")):
+    nl = strip_accents(name or "").lower()
+    if any(k in nl for k in ("chute", "couloir", "delirium", "wild west", "cliff", "sous-bois")):
         return "double-black"
-    if any(k in nl for k in ("easy", "green", "meadow", "sundance", "dell")):
+    if any(k in nl for k in ("easy", "green", "meadow", "sundance", "dell", "debutant", "pente-ecole")):
         return "green"
     return "blue"
 
 
-def build_geojson(resort_id, cfg):
+def fetch_osm_elements(cfg):
     w, s, e, n = cfg["bbox"]
-    url = f"https://api.openstreetmap.org/api/0.6/map.json?bbox={w},{s},{e},{n}"
-    req = urllib.request.Request(url, headers={"User-Agent": "PowderlineBanffApp/1.0"})
-    raw = json.loads(urllib.request.urlopen(req, timeout=20).read().decode("utf-8"))
-
+    cols, rows = cfg.get("tiles", (1, 1))
+    dw = (e - w) / cols
+    dh = (n - s) / rows
     nodes = {}
-    for el in raw.get("elements", []):
-        if el.get("type") == "node":
-            nodes[el["id"]] = (round(el["lon"], 6), round(el["lat"], 6))
+    ways = {}
+    for c in range(cols):
+        for r in range(rows):
+            tw, ts, te, tn = w + c * dw, s + r * dh, w + (c + 1) * dw, s + (r + 1) * dh
+            url = f"https://api.openstreetmap.org/api/0.6/map.json?bbox={tw:.5f},{ts:.5f},{te:.5f},{tn:.5f}"
+            req = urllib.request.Request(url, headers={"User-Agent": "PowderlineSkiApp/1.0"})
+            raw = json.loads(urllib.request.urlopen(req, timeout=25).read().decode("utf-8"))
+            for el in raw.get("elements", []):
+                if el.get("type") == "node":
+                    nodes[el["id"]] = (round(el["lon"], 6), round(el["lat"], 6))
+                elif el.get("type") == "way":
+                    ways[el["id"]] = el
+    return nodes, list(ways.values())
+
+
+def build_geojson(resort_id, cfg):
+    nodes, ways = fetch_osm_elements(cfg)
+    trail_step = cfg.get("densify_step_m", 30.0)
+    lift_step = cfg.get("densify_step_m", 25.0)
 
     features = []
     trail_count = 0
     lift_count = 0
 
-    for el in raw.get("elements", []):
-        if el.get("type") != "way":
-            continue
+    for el in ways:
         tags = el.get("tags") or {}
         node_ids = el.get("nodes") or []
         raw_coords = [nodes[nid] for nid in node_ids if nid in nodes]
@@ -178,8 +234,9 @@ def build_geojson(resort_id, cfg):
                 tags.get("piste:gladed") == "yes"
                 or "glade" in name.lower()
                 or "trees" in name.lower()
+                or "sous-bois" in name.lower()
             )
-            coords = densify_coords(raw_coords, max_step_m=30.0)
+            coords = densify_coords(raw_coords, max_step_m=trail_step)
             features.append(
                 {
                     "type": "Feature",
@@ -214,7 +271,7 @@ def build_geojson(resort_id, cfg):
             if tags.get("abandoned") == "yes" or tags.get("disused") == "yes":
                 continue
             name = LIFT_NAME_OVERRIDES.get(el["id"]) or tags.get("name") or f"{aerialway.replace('_', ' ').title()}"
-            coords = densify_coords(raw_coords, max_step_m=25.0)
+            coords = densify_coords(raw_coords, max_step_m=lift_step)
             nkey = norm_name(name)
             features.append(
                 {
@@ -279,5 +336,8 @@ def build_geojson(resort_id, cfg):
 
 
 if __name__ == "__main__":
-    for rid, cfg in RESORTS.items():
-        build_geojson(rid, cfg)
+    targets = sys.argv[1:] if len(sys.argv) > 1 else list(RESORTS.keys())
+    for rid in targets:
+        if rid in RESORTS:
+            build_geojson(rid, RESORTS[rid])
+

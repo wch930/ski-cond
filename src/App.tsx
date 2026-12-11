@@ -7,18 +7,102 @@ import { ResortCard } from './components/ResortCard';
 import { BanffRegionalMap } from './components/BanffRegionalMap';
 import { ResortDetailView } from './components/ResortDetailView';
 
-const TORONTO_RESORT_IDS = new Set(['bluemountain', 'mslm', 'horseshoe', 'gleneden']);
+const RESORT_TO_REGION: Record<string, string> = {
+  sunshine: 'banff',
+  lakelouise: 'banff',
+  norquay: 'banff',
+  bluemountain: 'toronto',
+  mslm: 'toronto',
+  horseshoe: 'toronto',
+  gleneden: 'toronto',
+  tremblant: 'quebec',
+  msa: 'quebec',
+  lemassif: 'quebec',
+  bromont: 'quebec',
+  whistler: 'bc',
+  revelstoke: 'bc',
+  kickinghorse: 'bc',
+  bigwhite: 'bc',
+};
+
+const VALID_REGIONS = new Set(['banff', 'toronto', 'quebec', 'bc']);
+
+const REGION_COPY: Record<
+  string,
+  {
+    h1Zh: string;
+    h1En: string;
+    subZh: string;
+    subEn: string;
+    trailsLabelZh: string;
+    liftsSubZh: string;
+    liftsSubEn: string;
+  }
+> = {
+  banff: {
+    h1Zh: 'Banff 班夫国家公园 · 实时雪况与雪道地图',
+    h1En: 'Banff National Park · Live Snow Report & Trail Maps',
+    subZh:
+      '直连 SkiBig3 三大雪场官方数据源与高山气象站，随时查看今日开放雪道、实时降雪厚度（cm）与运行缆车，点击任一雪场即可探索实时雪道图。',
+    subEn:
+      'Live snow depth, open runs, groomed terrain, and spinning lifts across Banff Sunshine, Lake Louise, and Mt. Norquay. Select any mountain to explore its interactive trail map.',
+    trailsLabelZh: '班夫今日开放雪道',
+    liftsSubZh: '含高速箱式缆车与高速吊椅',
+    liftsSubEn: 'Gondolas, high-speed quads & carpets',
+  },
+  toronto: {
+    h1Zh: '多伦多周边 · 安省四大雪场实时雪况与雪道地图',
+    h1En: 'Greater Toronto & Southern Ontario · Live Snow Report & Trail Maps',
+    subZh:
+      '覆盖多伦多 40 分钟至 2 小时车程四大主力雪场（蓝山 Blue Mountain · 圣路易斯月石山 MSLM · 马蹄谷 Horseshoe · 格伦伊登 Glen Eden），直连官方雪报、7 日降雪预报与全山雪道缆车地图。',
+    subEn:
+      'Live slope & lift status, snowmaking readiness, 7-day snow forecasts, and interactive OpenStreetMap trail maps across Blue Mountain, Mount St. Louis Moonstone, Horseshoe Valley, and Glen Eden.',
+    trailsLabelZh: '多伦多周边开放雪道',
+    liftsSubZh: '含高速 8 人/6 人吊椅与初学者魔毯',
+    liftsSubEn: '8-pack & 6-pack express chairs & carpets',
+  },
+  quebec: {
+    h1Zh: '翠湖山庄 & 魁北克 · 东部四大雪场实时雪况与雪道地图',
+    h1En: 'Mont-Tremblant & Québec · Live Snow Report & Trail Maps',
+    subZh:
+      '直连翠湖山庄（Mont-Tremblant）、圣安妮山（Mont-Sainte-Anne）、夏洛瓦大雪山（Le Massif）与北美最大夜滑雪场布罗蒙特（Bromont），实时同步开放雪道、降雪量与法语/英语全山雪道图。',
+    subEn:
+      'Live snow reports, open runs, night-skiing lifts, and full OpenStreetMap trail maps across Mont-Tremblant, Mont-Sainte-Anne, Le Massif de Charlevoix, and Bromont.',
+    trailsLabelZh: '魁北克今日开放雪道',
+    liftsSubZh: '含高速箱式缆车、六人吊椅与夜滑缆车',
+    liftsSubEn: 'Gondolas, 6-packs & night-skiing chairs',
+  },
+  bc: {
+    h1Zh: 'BC 省 · 惠斯勒 & 粉雪公路实时雪况与雪道地图',
+    h1En: 'British Columbia · Whistler & Powder Highway Live Snow Report',
+    subZh:
+      '直连北美第一雪场惠斯勒黑梳山（Whistler Blackcomb）及 BC 粉雪公路三大标杆（雷夫尔斯托克 Revelstoke · 踢马山 Kicking Horse · 大白山 Big White），实时追踪深粉雪、碗区地形与高速缆车。',
+    subEn:
+      'Live powder telemetry, open alpine bowls, and full interactive trail maps across Whistler Blackcomb, Revelstoke Mountain Resort, Kicking Horse, and Big White.',
+    trailsLabelZh: 'BC 今日开放雪道',
+    liftsSubZh: '含 Peak 2 Peak 缆车、高山吊厢与碗区吊椅',
+    liftsSubEn: 'PEAK 2 PEAK, alpine gondolas & high-speed chairs',
+  },
+};
 
 function readRouteFromHash(): { regionId: string; resortId: string | null } {
   const h = window.location.hash.replace(/^#/, '');
   const params = new URLSearchParams(h);
   const resortId = params.get('resort');
   const rawRegion = params.get('region');
-  if (resortId && TORONTO_RESORT_IDS.has(resortId)) {
-    return { regionId: 'toronto', resortId };
+  if (resortId && RESORT_TO_REGION[resortId]) {
+    return { regionId: RESORT_TO_REGION[resortId], resortId };
   }
-  if (rawRegion === 'toronto' || rawRegion === 'banff') {
-    return { regionId: rawRegion, resortId };
+  if (rawRegion) {
+    const mapped =
+      rawRegion === 'quebec-laurentians'
+        ? 'quebec'
+        : rawRegion === 'powder-highway'
+          ? 'bc'
+          : rawRegion;
+    if (VALID_REGIONS.has(mapped)) {
+      return { regionId: mapped, resortId };
+    }
   }
   return { regionId: 'banff', resortId };
 }
@@ -70,7 +154,7 @@ export function App() {
       setSelectedResortId(id);
       if (id) {
         const found = allResorts.find((r) => r.id === id);
-        const targetRegion = found?.regionId || (TORONTO_RESORT_IDS.has(id) ? 'toronto' : selectedRegionId);
+        const targetRegion = found?.regionId || RESORT_TO_REGION[id] || selectedRegionId;
         setSelectedRegionId(targetRegion);
         window.history.pushState(null, '', `#resort=${id}`);
         window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -151,7 +235,7 @@ export function App() {
     return counts;
   }, [allResorts]);
 
-  const isToronto = effectiveRegionId === 'toronto';
+  const copy = REGION_COPY[effectiveRegionId] ?? REGION_COPY.banff;
 
   // Aggregate active region totals
   const summary = useMemo(() => {
@@ -242,8 +326,8 @@ export function App() {
             }}
           >
             {lang === 'zh'
-              ? '正在同步班夫与多伦多周边雪场官方实时雪况...'
-              : 'Syncing live snow conditions across Banff & Greater Toronto resorts...'}
+              ? '正在同步加拿大四大雪区（班夫 · 多伦多 · 魁北克 · BC）15 座雪场官方实时雪况...'
+              : 'Syncing live snow conditions across 15 Canadian ski resorts (Banff · Toronto · Quebec · BC)...'}
           </div>
         </main>
       ) : selectedResort ? (
@@ -260,7 +344,7 @@ export function App() {
             <div className="hero-bar__title-group">
               <div className="region-selector-row" role="tablist" aria-label="Ski Regions">
                 {regions.map((reg) => {
-                  const isSelected = reg.id === selectedRegionId;
+                  const isSelected = reg.id === effectiveRegionId;
                   const count = resortCountByRegion[reg.id] || 0;
                   if (reg.active) {
                     return (
@@ -287,24 +371,8 @@ export function App() {
                   );
                 })}
               </div>
-              <h1 className="hero-h1">
-                {isToronto
-                  ? lang === 'zh'
-                    ? '多伦多周边 · 安省四大雪场实时雪况与雪道地图'
-                    : 'Greater Toronto & Southern Ontario · Live Snow Report & Trail Maps'
-                  : lang === 'zh'
-                    ? 'Banff 班夫国家公园 · 实时雪况与雪道地图'
-                    : 'Banff National Park · Live Snow Report & Trail Maps'}
-              </h1>
-              <p className="hero-subtitle">
-                {isToronto
-                  ? lang === 'zh'
-                    ? '覆盖多伦多 40 分钟至 2 小时车程四大主力雪场（蓝山 Blue Mountain · 圣路易斯月石山 MSLM · 马蹄谷 Horseshoe · 格伦伊登 Glen Eden），直连官方雪报、7 日降雪预报与全山雪道缆车地图。'
-                    : 'Live slope & lift status, snowmaking readiness, 7-day snow forecasts, and interactive OpenStreetMap trail maps across Blue Mountain, Mount St. Louis Moonstone, Horseshoe Valley, and Glen Eden.'
-                  : lang === 'zh'
-                    ? '直连 SkiBig3 三大雪场官方数据源与高山气象站，随时查看今日开放雪道、实时降雪厚度（cm）与运行缆车，点击任一雪场即可探索实时雪道图。'
-                    : 'Live snow depth, open runs, groomed terrain, and spinning lifts across Banff Sunshine, Lake Louise, and Mt. Norquay. Select any mountain to explore its interactive trail map.'}
-              </p>
+              <h1 className="hero-h1">{lang === 'zh' ? copy.h1Zh : copy.h1En}</h1>
+              <p className="hero-subtitle">{lang === 'zh' ? copy.subZh : copy.subEn}</p>
             </div>
 
             {payload?.fetchedAt && (
@@ -325,11 +393,7 @@ export function App() {
             <div className="telemetry-cell">
               <span className="telemetry-cell__label">
                 <MountainSnow size={14} />
-                {lang === 'zh'
-                  ? isToronto
-                    ? '多伦多周边开放雪道'
-                    : '班夫今日开放雪道'
-                  : 'Total Open Trails'}
+                {lang === 'zh' ? copy.trailsLabelZh : 'Total Open Trails'}
               </span>
               <span className="telemetry-cell__value">
                 {summary.runsOpen} / {summary.runsTotal}
@@ -354,13 +418,7 @@ export function App() {
                 {summary.liftsOpen} / {summary.liftsTotal}
               </span>
               <span className="telemetry-cell__sub">
-                {isToronto
-                  ? lang === 'zh'
-                    ? '含高速 8 人/6 人吊椅与初学者魔毯'
-                    : '8-pack & 6-pack express chairs & carpets'
-                  : lang === 'zh'
-                    ? '含高速箱式缆车与高速吊椅'
-                    : 'Gondolas, high-speed quads & carpets'}
+                {lang === 'zh' ? copy.liftsSubZh : copy.liftsSubEn}
               </span>
             </div>
 

@@ -36,14 +36,22 @@ export function TopNav({
 }: Props) {
   const activeRegions = regions.filter((r) => r.active);
   const currentRegion = regions.find((r) => r.id === selectedRegionId);
+  const overviewLabelsZh: Record<string, string> = {
+    banff: '班夫总览',
+    toronto: '多伦多总览',
+    quebec: '魁北克总览',
+    bc: 'BC 总览',
+  };
+  const overviewLabelsEn: Record<string, string> = {
+    banff: `Banff (${resorts.length})`,
+    toronto: `Toronto (${resorts.length})`,
+    quebec: `Quebec (${resorts.length})`,
+    bc: `BC (${resorts.length})`,
+  };
   const overviewLabel =
-    selectedRegionId === 'toronto'
-      ? lang === 'zh'
-        ? '多伦多总览'
-        : `Toronto (${resorts.length})`
-      : lang === 'zh'
-        ? '班夫总览'
-        : `Banff (${resorts.length})`;
+    lang === 'zh'
+      ? overviewLabelsZh[selectedRegionId] ?? '雪区总览'
+      : overviewLabelsEn[selectedRegionId] ?? `All (${resorts.length})`;
 
   return (
     <header className="top-nav">

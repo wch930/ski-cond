@@ -11,13 +11,92 @@ interface Props {
   onSelectResort: (resortId: string) => void;
 }
 
+const REGIONAL_MAP_COPY: Record<
+  string,
+  {
+    aria: string;
+    titleZh: string;
+    titleEn: string;
+    descZh: string;
+    descEn: string;
+    defaultCenter: [number, number];
+    defaultZoom: number;
+    defaultHubLabel: string;
+    defaultHubCoords: [number, number];
+    pitch: number;
+    bearing: number;
+  }
+> = {
+  banff: {
+    aria: 'Banff National Park Ski Map',
+    titleZh: '班夫国家公园 · SkiBig3 实时地理分布图',
+    titleEn: 'Banff National Park · SkiBig3 Live Regional Map',
+    descZh:
+      '沿加拿大一号公路（Trans-Canada Hwy 1）分布的三大高山雪场，点击任一雪场标牌直接进入实时雪道与缆车地图',
+    descEn:
+      'Click any resort callout along the Bow Valley corridor to launch its interactive live trail & lift map',
+    defaultCenter: [-115.86, 51.25],
+    defaultZoom: 9.15,
+    defaultHubLabel: '📍 Banff Town 班夫镇',
+    defaultHubCoords: [-115.5708, 51.1784],
+    pitch: 28,
+    bearing: -8,
+  },
+  toronto: {
+    aria: 'Greater Toronto Ski Map',
+    titleZh: '多伦多周边 · 安省雪带实时地理分布图',
+    titleEn: 'Greater Toronto & Ontario Snowbelt · Live Regional Map',
+    descZh:
+      '从西区 Milton（Glen Eden）到 400 号高速巴里雪带（Horseshoe · MSLM）与蓝山度假村（Blue Mountain），点击任一标牌直接进入雪道地图',
+    descEn:
+      'Click any resort callout from Milton to Barrie & Georgian Bay to launch its interactive trail & lift map',
+    defaultCenter: [-79.88, 44.12],
+    defaultZoom: 7.45,
+    defaultHubLabel: '📍 Toronto 多伦多',
+    defaultHubCoords: [-79.3832, 43.6532],
+    pitch: 12,
+    bearing: 0,
+  },
+  quebec: {
+    aria: 'Quebec and Mont-Tremblant Ski Map',
+    titleZh: '翠湖山庄 & 魁北克 · 圣劳伦斯雪带实时分布图',
+    titleEn: 'Mont-Tremblant & Québec · Live Regional Ski Map',
+    descZh:
+      '横跨劳伦琴山脉（Mont-Tremblant）、东部城镇夜滑中心（Bromont）至魁北克城圣劳伦斯河畔（Mont-Sainte-Anne · Le Massif），点击标牌直达雪道图',
+    descEn:
+      'Explore Mont-Tremblant, Bromont, Mont-Sainte-Anne, and Le Massif across the Laurentians & St. Lawrence corridor',
+    defaultCenter: [-72.55, 46.3],
+    defaultZoom: 6.5,
+    defaultHubLabel: '📍 Montréal 蒙特利尔',
+    defaultHubCoords: [-73.5673, 45.5017],
+    pitch: 10,
+    bearing: 0,
+  },
+  bc: {
+    aria: 'British Columbia Whistler and Powder Highway Ski Map',
+    titleZh: 'BC 省 · 惠斯勒 & 粉雪公路实时地理分布图',
+    titleEn: 'BC · Whistler Blackcomb & Powder Highway Live Map',
+    descZh:
+      '从温哥华海天公路（Whistler Blackcomb）一路向东深入欧垦娜根（Big White）与粉雪公路核心（Revelstoke · Kicking Horse），点击标牌查看全山雪道图',
+    descEn:
+      'From Sea-to-Sky (Whistler Blackcomb) to the Okanagan (Big White) and BC Powder Highway (Revelstoke & Kicking Horse)',
+    defaultCenter: [-119.95, 50.35],
+    defaultZoom: 5.9,
+    defaultHubLabel: '📍 Vancouver 温哥华',
+    defaultHubCoords: [-123.1207, 49.2827],
+    pitch: 10,
+    bearing: 0,
+  },
+};
+
 export function BanffRegionalMap({ region, resorts, unit, lang, onSelectResort }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const hubMarkerRef = useRef<Marker | null>(null);
   const markersRef = useRef<Marker[]>([]);
 
-  const isToronto = region?.id === 'toronto';
+  const regionKey = region?.id && REGIONAL_MAP_COPY[region.id] ? region.id : 'banff';
+  const cfg = REGIONAL_MAP_COPY[regionKey];
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -63,10 +142,10 @@ export function BanffRegionalMap({ region, resorts, unit, lang, onSelectResort }
           },
         ],
       },
-      center: region?.center ?? [-115.86, 51.25],
-      zoom: region?.zoom ?? 9.15,
-      pitch: isToronto ? 12 : 28,
-      bearing: isToronto ? 0 : -8,
+      center: region?.center ?? cfg.defaultCenter,
+      zoom: region?.zoom ?? cfg.defaultZoom,
+      pitch: cfg.pitch,
+      bearing: cfg.bearing,
       attributionControl: false,
     });
 
@@ -85,10 +164,8 @@ export function BanffRegionalMap({ region, resorts, unit, lang, onSelectResort }
     const map = mapRef.current;
     if (!map) return;
 
-    const hubCoords =
-      region?.hubCoordinates ?? (isToronto ? [-79.3832, 43.6532] : [-115.5708, 51.1784]);
-    const hubLabel =
-      region?.hubLabel ?? (isToronto ? '📍 Toronto 多伦多' : '📍 Banff Town 班夫镇');
+    const hubCoords = region?.hubCoordinates ?? cfg.defaultHubCoords;
+    const hubLabel = region?.hubLabel ?? cfg.defaultHubLabel;
 
     if (resorts.length > 0) {
       const bounds = new LngLatBounds();
@@ -97,9 +174,9 @@ export function BanffRegionalMap({ region, resorts, unit, lang, onSelectResort }
         bounds.extend(r.coordinates);
       }
       map.fitBounds(bounds, {
-        padding: { top: 82, bottom: 52, left: 90, right: 90 },
-        pitch: isToronto ? 12 : 28,
-        bearing: isToronto ? 0 : -8,
+        padding: { top: 82, bottom: 56, left: 100, right: 100 },
+        pitch: cfg.pitch,
+        bearing: cfg.bearing,
         maxZoom: 9.6,
         duration: 0,
       });
@@ -117,7 +194,7 @@ export function BanffRegionalMap({ region, resorts, unit, lang, onSelectResort }
     hubMarkerRef.current = new Marker({ element: townEl, anchor: 'center' })
       .setLngLat(hubCoords)
       .addTo(map);
-  }, [region, resorts, isToronto]);
+  }, [region, resorts, cfg]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -133,7 +210,9 @@ export function BanffRegionalMap({ region, resorts, unit, lang, onSelectResort }
       const snowVal =
         baseDepth > 0
           ? formatSnow(baseDepth, unit)
-          : `+${formatSnow(r.snow.forecast7dCm, unit)} 7d`;
+          : r.snow.snow7dCm > 0
+            ? `+${formatSnow(r.snow.snow7dCm, unit)} 7d`
+            : `+${formatSnow(r.snow.forecast7dCm, unit)} 7d`;
       const titleTxt = lang === 'zh' ? r.nameZh.replace(/滑雪度假村|滑雪场/g, '') : r.shortName;
       const runLbl = lang === 'zh' ? '道' : 'runs';
       const liftLbl = lang === 'zh' ? '缆' : 'lifts';
@@ -157,11 +236,18 @@ export function BanffRegionalMap({ region, resorts, unit, lang, onSelectResort }
       `;
       el.addEventListener('click', () => onSelectResort(r.id));
 
-      // Separate closely spaced Barrie hills (MSLM north, Horseshoe south-east, Blue Mountain west)
-      let anchor: 'bottom' | 'top-left' | 'bottom-left' | 'bottom-right' = 'bottom';
+      // Separate closely spaced hills cleanly so labels never overlap
+      let anchor: 'bottom' | 'top' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' = 'bottom';
       if (r.id === 'horseshoe') anchor = 'top-left';
       else if (r.id === 'mslm') anchor = 'bottom-left';
       else if (r.id === 'bluemountain') anchor = 'bottom-right';
+      else if (r.id === 'msa') anchor = 'top-right';
+      else if (r.id === 'lemassif') anchor = 'bottom-left';
+      else if (r.id === 'bromont') anchor = 'bottom-left';
+      else if (r.id === 'revelstoke') anchor = 'bottom-right';
+      else if (r.id === 'kickinghorse') anchor = 'bottom-left';
+      else if (r.id === 'bigwhite') anchor = 'top';
+      else if (r.id === 'whistler') anchor = 'bottom-left';
 
       const marker = new Marker({ element: el, anchor })
         .setLngLat(r.coordinates)
@@ -171,30 +257,11 @@ export function BanffRegionalMap({ region, resorts, unit, lang, onSelectResort }
   }, [resorts, unit, lang, onSelectResort]);
 
   return (
-    <section
-      className="regional-map-section"
-      aria-label={isToronto ? 'Greater Toronto Ski Map' : 'Banff National Park Ski Map'}
-    >
+    <section className="regional-map-section" aria-label={cfg.aria}>
       <div className="regional-map-header">
         <div>
-          <h2>
-            {isToronto
-              ? lang === 'zh'
-                ? '多伦多周边 · 安省雪带实时地理分布图'
-                : 'Greater Toronto & Ontario Snowbelt · Live Regional Map'
-              : lang === 'zh'
-                ? '班夫国家公园 · SkiBig3 实时地理分布图'
-                : 'Banff National Park · SkiBig3 Live Regional Map'}
-          </h2>
-          <p>
-            {isToronto
-              ? lang === 'zh'
-                ? '从西区 Milton（Glen Eden）到 400 号高速巴里雪带（Horseshoe · MSLM）与蓝山度假村（Blue Mountain），点击任一标牌直接进入雪道地图'
-                : 'Click any resort callout from Milton to Barrie & Georgian Bay to launch its interactive trail & lift map'
-              : lang === 'zh'
-                ? '沿加拿大一号公路（Trans-Canada Hwy 1）分布的三大高山雪场，点击任一雪场标牌直接进入实时雪道与缆车地图'
-                : 'Click any resort callout along the Bow Valley corridor to launch its interactive live trail & lift map'}
-          </p>
+          <h2>{lang === 'zh' ? cfg.titleZh : cfg.titleEn}</h2>
+          <p>{lang === 'zh' ? cfg.descZh : cfg.descEn}</p>
         </div>
       </div>
       <div ref={containerRef} className="regional-map-canvas" id="banff-regional-map" />
