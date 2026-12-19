@@ -252,9 +252,21 @@ async function fetchSunshineLive(sbSummary: ResortBlockSummary | null | undefine
       });
     }
 
-    if (lifts.length > 0) data.lifts = lifts;
+    if (lifts.length > 0) {
+      data.lifts = lifts;
+      data.liftsTotal = lifts.length;
+      const openLiftCnt = lifts.filter((l) => l.status === 'open').length;
+      if (openLiftCnt > 0 || data.liftsOpen === 0) {
+        data.liftsOpen = openLiftCnt;
+      }
+    }
     if (trails.length > 0) {
       data.trails = trails;
+      data.runsTotal = Math.max(data.runsTotal, trails.length);
+      const openTrailCnt = trails.filter((t) => t.status === 'open').length;
+      if (openTrailCnt > 0 || data.runsOpen === 0) {
+        data.runsOpen = openTrailCnt;
+      }
       data.groomedCount =
         trails.filter((t) => t.groomed && t.status === 'open').length ||
         trails.filter((t) => t.groomed).length;
@@ -396,6 +408,16 @@ async function fetchNorquayLive(sbSummary: ResortBlockSummary | null | undefined
   return data;
 }
 
+function parseXmlAttrs(attrStr: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const re = /([A-Za-z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(attrStr)) !== null) {
+    attrs[m[1]] = decodeEntities(m[2] ?? m[3] ?? '').trim();
+  }
+  return attrs;
+}
+
 async function fetchLakeLouiseLive(sbSummary: ResortBlockSummary | null | undefined) {
   const data = {
     overnightCm: sbSummary?.overnightCm ?? 0,
@@ -409,7 +431,7 @@ async function fetchLakeLouiseLive(sbSummary: ResortBlockSummary | null | undefi
     runsTotal: sbSummary?.runsTotal ?? 164,
     groomedCount: 5,
     liftsOpen: sbSummary?.liftsOpen ?? 4,
-    liftsTotal: sbSummary?.liftsTotal ?? 11,
+    liftsTotal: sbSummary?.liftsTotal ?? 13,
     tempCurrentC: sbSummary?.highTempC ?? -11,
     tempHighC: sbSummary?.highTempC ?? -11,
     weatherSummary: 'Cold & Crisp Alpine Snow',
@@ -420,6 +442,151 @@ async function fetchLakeLouiseLive(sbSummary: ResortBlockSummary | null | undefi
     lifts: [] as ParsedLift[],
     trails: [] as ParsedTrail[],
   };
+
+  // Primary source: Lake Louise official real-time XML status feed (updated every ~5 mins)
+  try {
+    const xml = await fetchText('https://ski-louise-status-page.vercel.app/api/ski-data', 8500);
+    const reportM = xml.match(/<report\b([^>]*)>/i);
+    if (reportM) {
+      const rAttrs = parseXmlAttrs(reportM[1]);
+      if (rAttrs.updated) {
+        data.lastUpdated = `${rAttrs.updated.replace('T', ' ').slice(0, 16)} MT`;
+      }
+    }
+
+    // Parse Upper & Lower Mountain weather/snowfall locations
+    const locRe = /<location\b([^>]*)\/>/gi;
+    let lm: RegExpExecArray | null;
+    let upperFound = false;
+    while ((lm = locRe.exec(xml)) !== null) {
+      const a = parseXmlAttrs(lm[1]);
+      const locName = (a.name || '').toLowerCase();
+      if (locName.includes('upper')) {
+        upperFound = true;
+        if (a.snowOverNight && !Number.isNaN(Number(a.snowOverNight))) data.overnightCm = Number(a.snowOverNight);
+        if (a.snow24Hours && !Number.isNaN(Number(a.snow24Hours))) data.snow24hCm = Number(a.snow24Hours);
+        if (a.snow48Hours && !Number.isNaN(Number(a.snow48Hours))) data.snow48hCm = Number(a.snow48Hours);
+        if (a.snow7Days && !Number.isNaN(Number(a.snow7Days))) data.snow7dCm = Number(a.snow7Days);
+        if (a.base && !Number.isNaN(Number(a.base))) data.upperBaseCm = Number(a.base);
+        if (a.snowYearToDate && !Number.isNaN(Number(a.snowYearToDate))) data.seasonCm = Number(a.snowYearToDate);
+        if (a.temperature && !Number.isNaN(Number(a.temperature))) data.tempCurrentC = Number(a.temperature);
+      } else if (locName.includes('lower')) {
+        if (a.base && !Number.isNaN(Number(a.base))) data.baseCm = Number(a.base);
+        if (!upperFound && a.temperature && !Number.isNaN(Number(a.temperature))) {
+          data.tempCurrentC = Number(a.temperature);
+        }
+      }
+    }
+    if (data.baseCm <= 0 || data.baseCm === 23) {
+      data.baseCm = data.upperBaseCm;
+    }
+
+    const dwM = xml.match(/<dailyWeather\b([^>]*)\/>/i);
+    if (dwM) {
+      const dw = parseXmlAttrs(dwM[1]);
+      if (dw.high && !Number.isNaN(Number(dw.high))) data.tempHighC = Number(dw.high);
+      if (dw.sky) data.weatherSummary = dw.sky;
+    }
+
+    const infoM = xml.match(/<info\b([^>]*)\/>/i);
+    if (infoM) {
+      const infoAttrs = parseXmlAttrs(infoM[1]);
+      if (infoAttrs.html) {
+        const cleaned = stripTags(infoAttrs.html);
+        if (cleaned) data.notes = cleaned.slice(0, 320);
+      }
+    }
+
+    // Parse all live lifts and trails grouped by official mountain areas
+    const areasBlockM = xml.match(/<facilities>[\s\S]*?<areas>([\s\S]*?)<\/areas>/i);
+    if (areasBlockM) {
+      const lifts: ParsedLift[] = [];
+      const trails: ParsedTrail[] = [];
+      const seenTrail = new Set<string>();
+
+      const areaRe = /<area\b([^>]*)>([\s\S]*?)<\/area>/gi;
+      let am: RegExpExecArray | null;
+      while ((am = areaRe.exec(areasBlockM[1])) !== null) {
+        const areaAttrs = parseXmlAttrs(am[1]);
+        const zone = areaAttrs.name || 'Front Side';
+        const areaBody = am[2];
+
+        const liftsSecM = areaBody.match(/<lifts>([\s\S]*?)<\/lifts>/i);
+        if (liftsSecM) {
+          const liftRe = /<lift\b([^>]*)\/?>/gi;
+          let liftM: RegExpExecArray | null;
+          while ((liftM = liftRe.exec(liftsSecM[1])) !== null) {
+            const la = parseXmlAttrs(liftM[1]);
+            if (!la.name) continue;
+            const st = (la.status || '').toLowerCase();
+            const isOpen = st === 'open' || (st.includes('open') && !st.includes('closed'));
+            let liftType = 'chair_lift';
+            if (/gondola/i.test(la.name)) liftType = 'gondola';
+            else if (/carpet|conveyor|tube/i.test(la.name)) liftType = 'magic_carpet';
+            lifts.push({
+              name: la.name,
+              normName: normName(la.name),
+              status: isOpen ? 'open' : 'closed',
+              hours: liftType === 'gondola' ? '8:30am - 4:30pm' : '9:00am - 4:30pm',
+              liftType,
+              zone,
+            });
+          }
+        }
+
+        const trailsSecM = areaBody.match(/<trails>([\s\S]*?)<\/trails>/i);
+        if (trailsSecM) {
+          const trailRe = /<trail\b([^>]*)\/?>/gi;
+          let trailM: RegExpExecArray | null;
+          while ((trailM = trailRe.exec(trailsSecM[1])) !== null) {
+            const ta = parseXmlAttrs(trailM[1]);
+            if (!ta.name) continue;
+            const nKey = normName(ta.name);
+            if (!nKey || seenTrail.has(nKey)) continue;
+            seenTrail.add(nKey);
+
+            const diffRaw = (ta.difficulty || '').toLowerCase();
+            let difficulty: Difficulty = 'blue';
+            if (diffRaw.includes('beginner') || diffRaw.includes('easy')) difficulty = 'green';
+            else if (diffRaw.includes('intermediate')) difficulty = 'blue';
+            else if (diffRaw.includes('expert') || diffRaw.includes('double')) difficulty = 'double-black';
+            else if (diffRaw.includes('advanced')) difficulty = 'black';
+
+            const st = (ta.status || '').toLowerCase();
+            const isOpen = st === 'open' || (st.includes('open') && !st.includes('closed'));
+            const groomed = (ta.groomed || '').toLowerCase() === 'yes';
+
+            trails.push({
+              name: ta.name,
+              normName: nKey,
+              difficulty,
+              groomed,
+              status: isOpen ? 'open' : 'closed',
+              zone,
+            });
+          }
+        }
+      }
+
+      if (lifts.length > 0 && trails.length > 0) {
+        data.lifts = lifts;
+        data.liftsTotal = lifts.length;
+        data.liftsOpen = lifts.filter((l) => l.status === 'open').length;
+
+        trails.sort((a, b) => {
+          if (a.status !== b.status) return a.status === 'open' ? -1 : 1;
+          return a.name.localeCompare(b.name);
+        });
+        data.trails = trails;
+        data.runsTotal = trails.length;
+        data.runsOpen = trails.filter((t) => t.status === 'open').length;
+        data.groomedCount = trails.filter((t) => t.status === 'open' && t.groomed).length;
+        return data;
+      }
+    }
+  } catch {
+    // Fall back to skilouise.com summary HTML if digital status XML is unreachable
+  }
 
   let narrative = '';
   try {
@@ -472,28 +639,32 @@ async function fetchLakeLouiseLive(sbSummary: ResortBlockSummary | null | undefi
     { name: 'Grizzly Express Gondola', zone: 'Front Side', liftType: 'gondola', matchKeys: ['grizzly', 'gondola'] },
     { name: 'Glacier Express Quad', zone: 'Front Side', liftType: 'chair_lift', matchKeys: ['glacier'] },
     { name: 'Juniper Express Quad', zone: 'Front Side', liftType: 'chair_lift', matchKeys: ['juniper'] },
-    { name: 'Sunny Side Magic Carpet', zone: 'Base & Learning', liftType: 'magic_carpet', matchKeys: ['magic carpet', 'sunny carpet'] },
-    { name: 'Top of the World Express', zone: 'Front Side Upper', liftType: 'chair_lift', matchKeys: ['top of the world'] },
-    { name: 'Summit Chair', zone: 'Summit & Back Bowls', liftType: 'chair_lift', matchKeys: ['summit chair'] },
-    { name: 'Ptarmigan Quad', zone: 'Back Bowls & Ptarmigan', liftType: 'chair_lift', matchKeys: ['ptarmigan'] },
-    { name: 'Paradise Triple', zone: 'Paradise Bowl', liftType: 'chair_lift', matchKeys: ['paradise'] },
-    { name: 'Larch Express Quad', zone: 'Larch Area', liftType: 'chair_lift', matchKeys: ['larch'] },
+    { name: 'Magic Carpet', zone: 'Front Side', liftType: 'magic_carpet', matchKeys: ['magic carpet'] },
+    { name: 'Lower Sunny Carpet', zone: 'Front Side', liftType: 'magic_carpet', matchKeys: ['sunny carpet', 'magic carpet'] },
+    { name: 'Upper Sunny Carpet', zone: 'Front Side', liftType: 'magic_carpet', matchKeys: ['sunny carpet', 'magic carpet'] },
+    { name: 'Top of the World Express', zone: 'Front Side', liftType: 'chair_lift', matchKeys: ['top of the world'] },
+    { name: 'Summit Chair', zone: 'Front Side', liftType: 'chair_lift', matchKeys: ['summit chair'] },
+    { name: 'Ptarmigan Quad', zone: 'Back Bowls', liftType: 'chair_lift', matchKeys: ['ptarmigan'] },
+    { name: 'Paradise Triple', zone: 'Back Bowls', liftType: 'chair_lift', matchKeys: ['paradise'] },
+    { name: 'Larch Express Quad', zone: 'Larch', liftType: 'chair_lift', matchKeys: ['larch'] },
     { name: 'Pipestone Express', zone: 'Front Side', liftType: 'chair_lift', matchKeys: ['pipestone'] },
     { name: "Richardson's Ridge Express", zone: "Richardson's Ridge", liftType: 'chair_lift', matchKeys: ['richardson'] },
   ];
 
+  const allLiftsOpenHint = /all\s+(?:\d+\s+)?lifts/i.test(narLower) || data.liftsOpen >= canonicalLifts.length;
   data.lifts = canonicalLifts.map((l, idx) => {
     const mentionedOpen = l.matchKeys.some((k) => narLower.includes(k));
-    const isOpen = narrative ? mentionedOpen : idx < data.liftsOpen;
+    const isOpen = allLiftsOpenHint || (narrative ? mentionedOpen : idx < data.liftsOpen);
     return {
       name: l.name,
       normName: normName(l.name),
       status: isOpen ? 'open' : 'closed',
-      hours: l.liftType === 'gondola' ? '8:30am - 4:00pm' : '9:00am - 4:00pm',
+      hours: l.liftType === 'gondola' ? '8:30am - 4:30pm' : '9:00am - 4:30pm',
       liftType: l.liftType,
       zone: l.zone,
     };
   });
+  data.liftsTotal = Math.max(data.liftsTotal, data.lifts.length);
 
   const earlyCorridorPriority = [
     'deerrun',

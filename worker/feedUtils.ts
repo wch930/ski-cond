@@ -131,12 +131,17 @@ export async function fetchText(url: string, timeoutMs = 8500): Promise<string> 
   try {
     const res = await fetch(url, {
       signal: ctrl.signal,
+      cache: 'no-store',
       headers: {
         'User-Agent':
           'Mozilla/5.0 (compatible; PowderlineSkiConditions/1.0; +https://github.com/wch930/ski-cond)',
         Accept: 'text/html,application/xhtml+xml,application/xml,application/json;q=0.9,*/*;q=0.8',
       },
-    });
+      cf: {
+        cacheTtl: 0,
+        cacheEverything: false,
+      },
+    } as RequestInit);
     if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
     return await res.text();
   } finally {

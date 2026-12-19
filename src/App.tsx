@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CableCar, Compass, MountainSnow, Snowflake, Sparkles } from 'lucide-react';
 import type { ConditionsPayload, Lang, ThemeMode, UnitSystem } from './types';
 import { formatSnow } from './utils/format';
@@ -169,10 +169,16 @@ export function App() {
     [allResorts, selectedRegionId]
   );
 
+  const lastSyncMsRef = useRef<number>(0);
+
   const fetchPayload = useCallback(async (force: boolean): Promise<ConditionsPayload | null> => {
     try {
-      const res = await fetch(force ? '/api/conditions?refresh=1' : '/api/conditions');
+      const endpoint = force
+        ? `/api/conditions?refresh=1&_t=${Date.now()}`
+        : `/api/conditions?_t=${Math.floor(Date.now() / 60000)}`;
+      const res = await fetch(endpoint, { cache: 'no-store' });
       if (!res.ok) throw new Error('API unavailable');
+      lastSyncMsRef.current = Date.now();
       return (await res.json()) as ConditionsPayload;
     } catch {
       try {
@@ -204,9 +210,16 @@ export function App() {
     const timer = setInterval(() => {
       void sync();
     }, 5 * 60 * 1000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastSyncMsRef.current > 2 * 60 * 1000) {
+        void sync();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       active = false;
       clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [fetchPayload]);
 
@@ -335,6 +348,7 @@ export function App() {
           resort={selectedResort}
           unit={unit}
           lang={lang}
+          fetchedAt={payload?.fetchedAt ?? null}
           onBack={() => selectResort(null)}
         />
       ) : (

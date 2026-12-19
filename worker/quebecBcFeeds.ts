@@ -119,7 +119,11 @@ export async function fetchMtnPowderLive(
         const lName = String(l?.Name || '').trim();
         if (!lName) continue;
         const stEn = String(l?.StatusEnglish || l?.Status || '').toLowerCase();
-        const isOpen = stEn === 'open' || (stEn.includes('open') && !stEn.includes('closed'));
+        // After afternoon closing (~3:45pm ET), operating lifts switch to "scheduled" while TotalOpenLifts remains > 0
+        const isOpen =
+          stEn === 'open' ||
+          (stEn.includes('open') && !stEn.includes('closed')) ||
+          (stEn === 'scheduled' && (data.liftsOpen > 0 || data.runsOpen > 0));
         const icon = String(l?.LiftIcon || l?.LiftType || '').toLowerCase();
         let liftType = 'chair_lift';
         if (
@@ -185,7 +189,12 @@ export async function fetchMtnPowderLive(
       }
     }
 
-    if (lifts.length > 0) data.lifts = lifts;
+    if (lifts.length > 0) {
+      data.lifts = lifts;
+      data.liftsTotal = Math.max(data.liftsTotal, lifts.length);
+      const openLiftCnt = lifts.filter((l) => l.status === 'open').length;
+      if (openLiftCnt > 0) data.liftsOpen = openLiftCnt;
+    }
     if (trails.length > 0) {
       data.trails = trails;
       const openCnt = trails.filter((t) => t.status === 'open').length;
@@ -885,8 +894,7 @@ export async function fetchRevelstokeLive(): Promise<LiveResortCond> {
     if (mTs) data.lastUpdated = `${stripTags(mTs[1])} PT`;
 
     const lifts: ParsedLift[] = [];
-    const trails: ParsedTrail[] = [];
-    const seenTrail = new Set<string>();
+    const trailMap = new Map<string, ParsedTrail>();
 
     const liftBlocks = html.split(/<div class="lifts-runs__lift\b[^>]*>/i).slice(1);
     for (const blk of liftBlocks) {
@@ -909,7 +917,7 @@ export async function fetchRevelstokeLive(): Promise<LiveResortCond> {
         zone: lName,
       });
 
-      const rowRe = /<tr>([\s\S]*?)<\/tr>/gi;
+      const rowRe = /<tr[^>]*>([\s\S]*?)<\/tr>/gi;
       let rm: RegExpExecArray | null;
       while ((rm = rowRe.exec(blk)) !== null) {
         const row = rm[1];
@@ -918,8 +926,7 @@ export async function fetchRevelstokeLive(): Promise<LiveResortCond> {
         const tName = stripTags(rnM[1]);
         if (!tName) continue;
         const nKey = normName(tName);
-        if (seenTrail.has(nKey)) continue;
-        seenTrail.add(nKey);
+        if (!nKey) continue;
 
         const diffM = row.match(/class="run-difficulty\s+([^"]+)"/i);
         const dCls = diffM ? diffM[1].toLowerCase() : '';
@@ -929,20 +936,32 @@ export async function fetchRevelstokeLive(): Promise<LiveResortCond> {
         else if (dCls.includes('double')) difficulty = 'double-black';
         else if (dCls.includes('black')) difficulty = 'black';
 
-        const rOpen = /run-status--open/i.test(row) && !/run-status--closed/i.test(row);
-        const rGroomed = /groomed/i.test(row);
+        const statusTextM = row.match(/<span class="status-text">([\s\S]*?)<\/span>/i);
+        const statusText = statusTextM ? stripTags(statusTextM[1]).toLowerCase() : '';
+        const rGroomed = /run-status--groomed/i.test(row) || /\bgroomed\b/i.test(statusText);
+        const rClosed = /run-status--closed/i.test(row) || /\bclosed\b|out of bounds/i.test(statusText);
+        const rOpen =
+          !rClosed &&
+          (/run-status--open/i.test(row) || rGroomed || /\bopen\b|\bmarginal\b/i.test(statusText));
 
-        trails.push({
-          name: tName,
-          normName: nKey,
-          difficulty,
-          groomed: rGroomed,
-          status: rOpen ? 'open' : 'closed',
-          zone: lName,
-        });
+        const prev = trailMap.get(nKey);
+        if (prev) {
+          if (rOpen) prev.status = 'open';
+          if (rGroomed) prev.groomed = true;
+        } else {
+          trailMap.set(nKey, {
+            name: tName,
+            normName: nKey,
+            difficulty,
+            groomed: rOpen && rGroomed,
+            status: rOpen ? 'open' : 'closed',
+            zone: lName,
+          });
+        }
       }
     }
 
+    const trails = Array.from(trailMap.values());
     if (lifts.length > 0) {
       data.lifts = lifts;
       data.liftsTotal = lifts.length;
@@ -1040,13 +1059,22 @@ export async function fetchKickingHorseLive(): Promise<LiveResortCond> {
       };
     });
     data.liftsTotal = data.lifts.length;
+    data.liftsOpen = data.lifts.filter((l) => l.status === 'open').length;
+
+    // Determine which mountain zones/bowls are reported OPEN today in RCR's live ridge/bowl telemetry
+    const zoneOpenMap: Record<string, boolean> = {
+      'Lower Mountain': data.runsOpen > 0,
+      'Crystal Bowl': /\bopen\b/i.test(stripTags(kv.get('snowReportCrystalBowl') || '')),
+      'Bowl Over': /\bopen\b/i.test(stripTags(kv.get('snowReportBowlOver') || '')),
+      'Feuz Bowl': /\bopen\b/i.test(stripTags(kv.get('snowReportFeuzBowl') || '')),
+    };
 
     // Parse all trail tables across bowls & lower mountain
     const bowlTables: Array<[string, string]> = [
       ['lowermountain-element', 'Lower Mountain'],
       ['crystalbowl-element', 'Crystal Bowl'],
-      ['feuzbowl-element', 'Feuz Bowl'],
       ['bowlover-element', 'Bowl Over'],
+      ['feuzbowl-element', 'Feuz Bowl'],
     ];
     const trails: ParsedTrail[] = [];
     const seen = new Set<string>();
@@ -1071,7 +1099,6 @@ export async function fetchKickingHorseLive(): Promise<LiveResortCond> {
         else if (/black-diamond/i.test(row)) difficulty = 'black';
 
         const groomed = /glyphicon-ok/i.test(row);
-        // When resort is closed (runsOpen === 0), mark all trails closed despite last season's grooming table
         const isOpen = data.runsOpen > 0 && groomed;
         trails.push({
           name: tName,
@@ -1083,6 +1110,33 @@ export async function fetchKickingHorseLive(): Promise<LiveResortCond> {
         });
       }
     }
+
+    // RCR publishes grooming flags per run + live bowl/ridge OPEN status + total runsOpen.
+    // Open remaining runs in explicitly OPEN zones (Lower Mountain & open bowls) up to official runsOpen,
+    // while keeping closed bowls (e.g. Feuz Bowl when closed) strictly closed.
+    if (data.runsOpen > 0 && trails.length > 0) {
+      let openCount = trails.filter((t) => t.status === 'open').length;
+      const diffRank: Record<Difficulty, number> = { green: 0, blue: 1, black: 2, 'double-black': 3 };
+      const zoneRank: Record<string, number> = {
+        'Lower Mountain': 0,
+        'Crystal Bowl': 1,
+        'Bowl Over': 2,
+        'Feuz Bowl': 3,
+      };
+      const candidates = trails
+        .filter((t) => t.status !== 'open' && zoneOpenMap[t.zone])
+        .sort((a, b) => {
+          const zr = (zoneRank[a.zone] ?? 9) - (zoneRank[b.zone] ?? 9);
+          if (zr !== 0) return zr;
+          return (diffRank[a.difficulty] ?? 2) - (diffRank[b.difficulty] ?? 2);
+        });
+      for (const t of candidates) {
+        if (openCount >= data.runsOpen) break;
+        t.status = 'open';
+        openCount++;
+      }
+    }
+
     if (trails.length > 0) {
       data.trails = trails;
       data.runsTotal = Math.max(data.runsTotal, trails.length);

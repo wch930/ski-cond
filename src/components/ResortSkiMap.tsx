@@ -69,7 +69,7 @@ export function ResortSkiMap({
   const compassHeadingRef = useRef<number | null>(null);
   const followUserRef = useRef<boolean>(true);
 
-  const [rawGeojson, setRawGeojson] = useState<any | null>(null);
+  const [rawGeojsonState, setRawGeojsonState] = useState<{ url: string; data: any } | null>(null);
   const [basemap, setBasemap] = useState<BasemapStyle>('winter');
   // Default to crisp 2D Alpine Relief (zero perspective parallax, 100% razor-sharp trail-to-lift alignment)
   // with 1-click 3D toggle at true 1:1 elevation scale!
@@ -97,18 +97,21 @@ export function ResortSkiMap({
   // Load OpenStreetMap GeoJSON for current resort
   useEffect(() => {
     let cancelled = false;
-    fetch(resort.geojsonUrl)
+    const url = resort.geojsonUrl;
+    fetch(url)
       .then((r) => r.json())
       .then((fc) => {
-        if (!cancelled) setRawGeojson(fc);
+        if (!cancelled) setRawGeojsonState({ url, data: fc });
       })
       .catch(() => {
-        if (!cancelled) setRawGeojson(null);
+        if (!cancelled) setRawGeojsonState(null);
       });
     return () => {
       cancelled = true;
     };
   }, [resort.geojsonUrl]);
+
+  const rawGeojson = rawGeojsonState?.url === resort.geojsonUrl ? rawGeojsonState.data : null;
 
   // Enrich GeoJSON with LIVE open/closed/groomed status from resort telemetry
   const enrichedGeojson = useMemo(() => {
@@ -121,6 +124,7 @@ export function ResortSkiMap({
           ...f,
           properties: {
             ...p,
+            apiNormName: liveLift?.normName ?? p.normName ?? '',
             liveStatus: liveLift?.status ?? 'closed',
             hours: liveLift?.hours ?? '9:00am - 4:00pm',
             zone: liveLift?.zone ?? resort.shortName,
@@ -140,6 +144,7 @@ export function ResortSkiMap({
         ...f,
         properties: {
           ...p,
+          apiNormName: liveTrail?.normName ?? p.normName ?? '',
           difficulty,
           liveStatus,
           groomed,
@@ -538,7 +543,7 @@ export function ResortSkiMap({
       onSelectFeature({
         featureType: p.featureType,
         name: p.name,
-        normName: p.normName,
+        normName: p.apiNormName || p.normName,
         status: p.liveStatus,
         difficulty: p.difficulty,
         groomed: Boolean(p.groomed),
@@ -799,7 +804,15 @@ export function ResortSkiMap({
   // Push enriched GeoJSON + active filters into MapLibre
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !mapReady || !enrichedGeojson) return;
+    if (!map || !mapReady) return;
+
+    const src = map.getSource('ski-network') as GeoJSONSource | undefined;
+    if (!src) return;
+
+    if (!enrichedGeojson) {
+      src.setData({ type: 'FeatureCollection', features: [] });
+      return;
+    }
 
     const activeDiffs = (Object.keys(diffFilter) as Difficulty[]).filter((d) => diffFilter[d]);
 
@@ -815,13 +828,10 @@ export function ResortSkiMap({
       return true;
     });
 
-    const src = map.getSource('ski-network') as GeoJSONSource | undefined;
-    if (src) {
-      src.setData({
-        type: 'FeatureCollection',
-        features: filteredFeatures,
-      });
-    }
+    src.setData({
+      type: 'FeatureCollection',
+      features: filteredFeatures,
+    });
   }, [enrichedGeojson, mapReady, statusFilter, diffFilter]);
 
   // Highlight selected trail / lift
@@ -832,7 +842,11 @@ export function ResortSkiMap({
       map.setFilter('selected-highlight', [
         'all',
         ['==', ['get', 'featureType'], selectedFeature.featureType],
-        ['==', ['get', 'normName'], selectedFeature.normName],
+        [
+          'any',
+          ['==', ['get', 'normName'], selectedFeature.normName],
+          ['==', ['get', 'apiNormName'], selectedFeature.normName],
+        ],
       ]);
     } else {
       map.setFilter('selected-highlight', ['==', ['get', 'normName'], '__none__']);
@@ -847,8 +861,8 @@ export function ResortSkiMap({
     const matches = enrichedGeojson.features.filter((f: any) => {
       const p = f.properties;
       if (p.featureType !== focusNormKey.type) return false;
-      if (!p.normName || !focusNormKey.normName) return false;
-      return p.normName === focusNormKey.normName;
+      if (!focusNormKey.normName) return false;
+      return p.normName === focusNormKey.normName || p.apiNormName === focusNormKey.normName;
     });
 
     if (matches.length > 0) {
@@ -872,7 +886,7 @@ export function ResortSkiMap({
       onSelectFeature({
         featureType: p0.featureType,
         name: p0.name,
-        normName: p0.normName,
+        normName: p0.apiNormName || p0.normName,
         status: p0.liveStatus,
         difficulty: p0.difficulty,
         groomed: Boolean(p0.groomed),

@@ -98,11 +98,97 @@ const TRAIL_ALIAS_MAP: Record<string, string> = {
   boutrysbowl: 'bountysbowl',
   strawberrypark: 'strawberryterrainpark',
   founder: 'founders',
+  christmastree: 'christmastrees',
+  trapperstrail: 'trappers',
+  tpmainchutes: 'teepeemainchutes',
+  parisbasin: 'paris',
+  eagleflight: 'eaglesflight',
+  '007ptarmigancattrack': 'ptarmigancattrack',
+  twothirdsshoulder: '23shoulder',
+  saddlebackbowl: 'saddleback',
+  alpinehighway33: 'highway33',
+  magiccastlegreen: 'castlegreen',
+  magiccastleblue: 'castleblue',
+  rossgold: 'rosssgold',
+};
+
+const LIFT_ALIAS_MAP: Record<string, string> = {
+  stokebasetorevelationlodge: 'revelationupper',
+  revelationlodgetovillagebase: 'revelationlower',
+  jellybeen: 'jellybean',
+  jellybeansurface: 'jellybean',
+  megasnowcoastertuberide: 'tubepark',
+  sunnysidemagic: 'lowersunny',
+  sunnytube: 'uppersunny',
+  kidsmagic: 'magic',
+  secteurdebutant: 'learningareabase',
+  secteurdebutantbase: 'learningareabase',
 };
 
 function canonicalTrailKey(k: string): string {
   const normalized = k.replace(/avenue/g, 'ave');
   return TRAIL_ALIAS_MAP[normalized] || normalized;
+}
+
+function stripParentheticals(str: string): string {
+  return (str || '').replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function extractSectionDir(str: string): 'upper' | 'lower' | 'mid' | null {
+  const s = (str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  if (/\b(upper|haut)\b/.test(s)) return 'upper';
+  if (/\b(lower|bas)\b/.test(s)) return 'lower';
+  if (/\b(mid|middle)\b/.test(s)) return 'mid';
+  return null;
+}
+
+function baseTrailKey(str: string): string {
+  const stripped = stripParentheticals(str)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\b(upper|lower|mid|middle|haut|bas)\b/g, ' ');
+  return canonicalTrailKey(normKey(stripped));
+}
+
+function cleanLiftKey(str: string): string {
+  if (!str) return '';
+  const raw = str
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/&amp;/g, 'and')
+    .replace(/&/g, 'and')
+    .replace(/&#039;|['’`]/g, '')
+    .replace(/\bfree\s+access\b/g, ' ')
+    .replace(/^[#]?\d+[a-z]?\s*(?=\(|[a-z])/i, '')
+    .replace(/[()]/g, ' ');
+  const stripped = raw
+    .replace(
+      /\b(\d+\s*person|\d+\s*pack|six\s*pack|quad|quadruple|sextuple|triple|double|surface|chairlift|chair|express|xpress|high\s*speed|luxury|fixed\s*grip|conveyor|carpet|gondola|gondolas|telecabine|telecabines|telesiege|teleski|tapis|magique|platter|t-bar|lift|versant|mont|mt|du|de|des|la|le|l|d|the|ii|i)\b/g,
+      ' '
+    )
+    .replace(/[^a-z0-9]+/g, '');
+  if (stripped.length >= 2) return LIFT_ALIAS_MAP[stripped] || stripped;
+  const fallback = raw.replace(/[^a-z0-9]+/g, '');
+  return LIFT_ALIAS_MAP[fallback] || fallback;
+}
+
+function pickPreferredTrail(matches: TrailItem[]): TrailItem | undefined {
+  if (!matches.length) return undefined;
+  return (
+    matches.find((t) => t.status === 'open' && t.groomed) ||
+    matches.find((t) => t.status === 'open') ||
+    matches[0]
+  );
+}
+
+function pickPreferredLift(matches: LiftItem[]): LiftItem | undefined {
+  if (!matches.length) return undefined;
+  return matches.find((l) => l.status === 'open') || matches[0];
 }
 
 /**
@@ -112,14 +198,37 @@ export function matchLiftStatus(
   osmProps: Record<string, any>,
   resort: ResortData
 ): LiftItem | undefined {
-  const key = osmProps.normName || normKey(osmProps.name || '');
+  const osmName = String(osmProps.name || '');
+  const key = osmProps.normName || normKey(osmName);
+  const aliasedKey = LIFT_ALIAS_MAP[key] || key;
   const lType = String(osmProps.liftType || '').toLowerCase();
 
-  // 1. Exact normName match first
-  const exact = resort.lifts.find((l) => l.normName && l.normName === key);
+  // 1. Exact normName (or direct alias) match first
+  const exact = pickPreferredLift(
+    resort.lifts.filter((l) => {
+      if (!l.normName) return false;
+      const lk = LIFT_ALIAS_MAP[l.normName] || l.normName;
+      return l.normName === key || lk === aliasedKey;
+    })
+  );
   if (exact) return exact;
 
-  // 2. Single-gondola resort match (e.g. Sunshine Gondola I & II <-> official "Gondola")
+  // 2. Cleaned lift key match (handles Bromont "#4 (L'Express du Village)", Big White "(free access)"/"6 Pack"/"Double", Tremblant "Le Soleil"/"Équilibre 1/2")
+  const cKey = cleanLiftKey(osmName || key);
+  if (cKey.length >= 3) {
+    const cleanMatches = resort.lifts.filter((l) => {
+      const lc = cleanLiftKey(l.name);
+      if (lc === cKey) return true;
+      // Ignore trailing section digit (e.g. Équilibre 1/2 <-> Équilibre I/II)
+      const cNoTrailNum = cKey.replace(/\d+$/, '');
+      const lcNoTrailNum = lc.replace(/\d+$/, '');
+      return cNoTrailNum.length >= 4 && cNoTrailNum === lcNoTrailNum;
+    });
+    const bestClean = pickPreferredLift(cleanMatches);
+    if (bestClean) return bestClean;
+  }
+
+  // 3. Single-gondola resort match (e.g. Sunshine Gondola I & II <-> official "Gondola")
   if (lType === 'gondola') {
     const gondolas = resort.lifts.filter(
       (l) => l.liftType === 'gondola' || /gondola|telecabine/i.test(l.name)
@@ -127,14 +236,43 @@ export function matchLiftStatus(
     if (gondolas.length === 1) return gondolas[0];
   }
 
-  // 3. Controlled match ignoring leading lift number (e.g. Bromont "4 (L'Express du Village)" <-> "L'Express du Village")
+  // 4. Magic carpet / beginner area grouped lift fallback (e.g. Big White "Beginner Area Lifts", Bromont "Tapis Magique", Le Massif "Magic carpet base/summit")
+  const isCarpetOsm =
+    lType === 'magic_carpet' || /carpet|tapis\s*magique|magic|kids/i.test(osmName);
+  if (isCarpetOsm) {
+    const carpetMatches = resort.lifts.filter(
+      (l) =>
+        l.liftType === 'magic_carpet' ||
+        /beginner\s*area|magic\s*carpet|tapis\s*magique|sunny\s*carpet/i.test(l.name)
+    );
+    if (carpetMatches.length > 0) {
+      // If OSM name shares a distinct word (e.g. "sunny", "magic", "equilibre"), prefer those first
+      const namedMatch = pickPreferredLift(
+        carpetMatches.filter((l) => {
+          const ln = cleanLiftKey(l.name);
+          return (
+            ln === cKey ||
+            (cKey.length >= 4 && (ln.includes(cKey) || cKey.includes(ln))) ||
+            /beginnerarea/i.test(l.normName) ||
+            /tapismagique/i.test(l.normName) ||
+            /^magic(base|summit)?$/i.test(l.normName)
+          );
+        })
+      );
+      if (namedMatch) return namedMatch;
+    }
+  }
+
+  // 5. Controlled match ignoring leading lift number
   const noNumKey = key.replace(/^\d+[a-z]?/, '');
   if (noNumKey.length >= 4) {
-    const numMatch = resort.lifts.find((l) => {
-      if (!l.normName || l.liftType === 'magic_carpet') return false;
-      const ln = l.normName.replace(/^\d+[a-z]?/, '');
-      return ln === noNumKey || (ln.length >= 5 && (ln.includes(noNumKey) || noNumKey.includes(ln)));
-    });
+    const numMatch = pickPreferredLift(
+      resort.lifts.filter((l) => {
+        if (!l.normName || l.liftType === 'magic_carpet') return false;
+        const ln = l.normName.replace(/^\d+[a-z]?/, '');
+        return ln === noNumKey || (ln.length >= 5 && (ln.includes(noNumKey) || noNumKey.includes(ln)));
+      })
+    );
     if (numMatch) return numMatch;
   }
 
@@ -146,9 +284,52 @@ export function matchTrailStatus(
   resort: ResortData
 ): TrailItem | undefined {
   if (osmProps.isUnnamed) return undefined;
-  const rawKey = osmProps.normName || normKey(osmProps.name || '');
+  const osmName = String(osmProps.name || '');
+  const rawKey = osmProps.normName || normKey(osmName);
   if (!rawKey) return undefined;
 
+  // 1. Exact canonical key match
   const targetKey = canonicalTrailKey(rawKey);
-  return resort.trails.find((t) => canonicalTrailKey(t.normName) === targetKey);
+  const exact = resort.trails.find((t) => canonicalTrailKey(t.normName) === targetKey);
+  if (exact) return exact;
+
+  // 2. Parenthetical-stripped exact match (e.g. "L'Oie Blanche (Pente école)" <-> "L'Oie Blanche")
+  const noParenKey = canonicalTrailKey(normKey(stripParentheticals(osmName)));
+  if (noParenKey.length >= 3) {
+    const parenMatches = resort.trails.filter(
+      (t) => canonicalTrailKey(normKey(stripParentheticals(t.name))) === noParenKey
+    );
+    if (parenMatches.length > 0) return pickPreferredTrail(parenMatches);
+  }
+
+  // 3. Plural 's' tolerance for longer trail names (e.g. "Christmas Tree" <-> "Christmas Trees")
+  if (targetKey.length >= 5) {
+    const singularTarget = targetKey.endsWith('s') ? targetKey.slice(0, -1) : targetKey;
+    const pluralMatch = resort.trails.find((t) => {
+      const tk = canonicalTrailKey(t.normName);
+      if (tk.length < 5) return false;
+      const singularT = tk.endsWith('s') ? tk.slice(0, -1) : tk;
+      return singularT === singularTarget;
+    });
+    if (pluralMatch) return pluralMatch;
+  }
+
+  // 4. Section-stripped base match (Upper / Lower / Mid / Haut / Bas)
+  const osmBase = baseTrailKey(osmName);
+  if (osmBase.length >= 4) {
+    const osmDir = extractSectionDir(osmName);
+    const sameBase = resort.trails.filter((t) => baseTrailKey(t.name) === osmBase);
+    if (sameBase.length > 0) {
+      if (osmDir) {
+        const sameDir = sameBase.filter((t) => extractSectionDir(t.name) === osmDir);
+        if (sameDir.length > 0) return pickPreferredTrail(sameDir);
+        const undirected = sameBase.filter((t) => extractSectionDir(t.name) === null);
+        if (undirected.length > 0) return pickPreferredTrail(undirected);
+      } else {
+        return pickPreferredTrail(sameBase);
+      }
+    }
+  }
+
+  return undefined;
 }

@@ -35,10 +35,11 @@ interface Props {
   resort: ResortData;
   unit: UnitSystem;
   lang: Lang;
+  fetchedAt?: string | null;
   onBack: () => void;
 }
 
-export function ResortDetailView({ resort, unit, lang, onBack }: Props) {
+export function ResortDetailView({ resort, unit, lang, fetchedAt, onBack }: Props) {
   const [activeTab, setActiveTab] = useState<TabKey>('terrain');
   const [search, setSearch] = useState('');
   const [listFilter, setListFilter] = useState<ListFilter>('all');
@@ -58,6 +59,30 @@ export function ResortDetailView({ resort, unit, lang, onBack }: Props) {
     setSelectedFeature(null);
     setFocusNormKey(null);
   }
+
+  // Keep the open feature card in sync whenever live resort telemetry refreshes
+  const liveSelectedFeature = useMemo(() => {
+    if (!selectedFeature) return null;
+    if (selectedFeature.featureType === 'lift') {
+      const live = resort.lifts.find((l) => l.normName === selectedFeature.normName);
+      if (!live) return selectedFeature;
+      return {
+        ...selectedFeature,
+        status: live.status,
+        hours: live.hours,
+        zone: live.zone,
+      };
+    }
+    const live = resort.trails.find((t) => t.normName === selectedFeature.normName);
+    if (!live) return selectedFeature;
+    return {
+      ...selectedFeature,
+      status: live.status,
+      difficulty: live.difficulty,
+      groomed: live.groomed,
+      zone: live.zone,
+    };
+  }, [selectedFeature, resort.lifts, resort.trails]);
 
   const q = search.trim().toLowerCase();
 
@@ -137,6 +162,15 @@ export function ResortDetailView({ resort, unit, lang, onBack }: Props) {
     setMobilePane('map');
   };
 
+  const syncTimeLabel = useMemo(() => {
+    if (!fetchedAt) return null;
+    try {
+      return new Date(fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    } catch {
+      return null;
+    }
+  }, [fetchedAt]);
+
   return (
     <div className="detail-workspace" data-mobile-pane={mobilePane}>
       <aside className="detail-sidebar" aria-label="Resort Conditions and Trail Directory">
@@ -186,6 +220,14 @@ export function ResortDetailView({ resort, unit, lang, onBack }: Props) {
               <div className="detail-title-sub">
                 {resort.name} · ▲ {formatElev(resort.elevationSummitM, unit)} (↕{' '}
                 {formatElev(resort.verticalDropM, unit)})
+                {syncTimeLabel && (
+                  <>
+                    {' · '}
+                    <span className="tabular">
+                      {lang === 'zh' ? `同步 ${syncTimeLabel}` : `Synced ${syncTimeLabel}`}
+                    </span>
+                  </>
+                )}
               </div>
             </div>
             <span className={`status-badge ${resort.status === 'open' ? 'is-open' : 'is-closed'}`}>
@@ -722,7 +764,7 @@ export function ResortDetailView({ resort, unit, lang, onBack }: Props) {
         resort={resort}
         unit={unit}
         lang={lang}
-        selectedFeature={selectedFeature}
+        selectedFeature={liveSelectedFeature}
         onSelectFeature={setSelectedFeature}
         focusNormKey={focusNormKey}
       />

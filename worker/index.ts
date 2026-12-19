@@ -32,30 +32,45 @@ export async function handleApiRequest(
       method: 'GET',
     });
 
+    const clientHeaders = (cacheStatus: 'HIT' | 'MISS' | 'BYPASS') => ({
+      'Content-Type': 'application/json; charset=utf-8',
+      // Prevent browsers and Cloudflare Browser Cache TTL (default 4h) from serving stale trail maps
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
+      Pragma: 'no-cache',
+      'X-Powderline-Cache': cacheStatus,
+    });
+
     if (!forceRefresh && edgeCache) {
       const hit = await edgeCache.match(cacheKey);
-      if (hit) return hit;
+      if (hit) {
+        return new Response(hit.body, {
+          status: hit.status,
+          headers: clientHeaders('HIT'),
+        });
+      }
     }
 
     try {
       const payload = await getLiveConditions({ forceRefresh });
       const body = JSON.stringify(payload);
-      const response = new Response(body, {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/json; charset=utf-8',
-          'Cache-Control': forceRefresh
-            ? 'no-store'
-            : `public, max-age=60, s-maxage=${EDGE_CACHE_SECONDS}`,
-        },
-      });
 
-      if (edgeCache && !forceRefresh) {
-        const putPromise = edgeCache.put(cacheKey, response.clone());
+      if (edgeCache) {
+        const edgeResp = new Response(body, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': `public, max-age=${EDGE_CACHE_SECONDS}`,
+          },
+        });
+        const putPromise = edgeCache.put(cacheKey, edgeResp);
         if (waitUntil) waitUntil(putPromise);
         else await putPromise;
       }
-      return response;
+
+      return new Response(body, {
+        status: 200,
+        headers: clientHeaders(forceRefresh ? 'BYPASS' : 'MISS'),
+      });
     } catch (err: unknown) {
       // Fallback to static snapshot via Cloudflare Workers ASSETS binding if available
       if (env?.ASSETS) {
