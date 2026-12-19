@@ -546,6 +546,8 @@ button {
   border-radius: var(--radius-pill);
   font-size: 0.73rem;
   font-weight: 700;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .status-badge.is-open {
